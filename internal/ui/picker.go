@@ -6,6 +6,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // pickerItem is one selectable row. Sub is right-aligned detail text.
@@ -129,7 +130,10 @@ func (p *picker) view() string {
 		line := lipgloss.NewStyle().Width(p.width - lipgloss.Width(it.sub)).Render(label)
 		line += it.sub
 		if top+i == p.cursor {
-			b.WriteString(pickerSelStyle.Render(line) + "\n")
+			// strip embedded colors (the green ● mark) so the selection
+			// background covers the whole line — the mark's reset code
+			// would otherwise kill the highlight after the bullet
+			b.WriteString(pickerSelStyle.Render(ansi.Strip(line)) + "\n")
 		} else {
 			b.WriteString(line + "\n")
 		}

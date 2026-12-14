@@ -103,7 +103,7 @@ func TestAppSmoke(t *testing.T) {
 	wait("web-7d9c5f6b8-x2k4p")
 	for _, want := range []string{
 		"k8s-commander",
-		"mock-dev",
+		"ctx mock-dev", // header line — once silently dropped (frame > height)
 		"CrashLoopBackOff",
 		"multi-5f4d9b7c8-y3z1q",
 		"1-6", // footer quick-resource hint
@@ -158,6 +158,61 @@ func TestAppSmoke(t *testing.T) {
 	wait("ns all")
 
 	// 7. quit cleanly
+	send("q")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("program exited with error: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("program did not quit after q")
+	}
+}
+
+// TestStartupWhenCatalogFails reproduces a user-reported bug: when
+// api-resources fails (or is slow), the refresh tick fired a listing
+// with an empty resource name, producing `the server doesn't have a
+// resource type ""`. The app must list pods regardless.
+func TestStartupWhenCatalogFails(t *testing.T) {
+	t.Setenv("K8S_COMMANDER_KUBECTL", mockKubectl)
+	t.Setenv("MOCK_FAIL_APIRES", "1")
+
+	var out lockedBuffer
+	inR, inW := io.Pipe()
+	p := tea.NewProgram(New(), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+	time.Sleep(150 * time.Millisecond)
+	p.Send(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	if !waitFor(5*time.Second, func() bool { return strings.Contains(out.String(), "web-7d9c5f6b8-x2k4p") }) {
+		t.Fatalf("pods did not load when api-resources fails, tail:\n%.500s", out.String()[max(0, len(out.String())-500):])
+	}
+	if strings.Contains(out.String(), `resource type ""`) {
+		t.Error(`empty-resource listing must never happen: ` + `resource type "" found in output`)
+	}
+	if !strings.Contains(out.String(), "ctx mock-dev") {
+		t.Error("header must render")
+	}
+	// shortname lookup is degraded but plural still resolves
+	send := func(keys string) {
+		t.Helper()
+		if _, err := inW.Write([]byte(keys)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(":")
+	time.Sleep(50 * time.Millisecond)
+	send("nodes")
+	time.Sleep(50 * time.Millisecond)
+	send("\r")
+	if !waitFor(4*time.Second, func() bool { return strings.Contains(out.String(), "mock-control-plane") }) {
+		t.Error("plural resource names must still switch without api-resources")
+	}
+
 	send("q")
 	select {
 	case err := <-done:

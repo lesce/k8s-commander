@@ -1,5 +1,7 @@
 package ui
 
+import "strings"
+
 // linesViewer is an efficient scrollable list of log lines. It only
 // renders the visible window, so streaming thousands of lines stays
 // cheap.
@@ -77,14 +79,13 @@ func (v *linesViewer) view() string {
 		}
 		return string(r[:v.width])
 	}
-	out := make([]byte, 0, v.height*(v.width+1))
-	for _, l := range visible {
-		l = trunc(l)
-		out = append(out, l...)
-		out = append(out, '\n')
+	// No trailing newline: the frame height must match the window.
+	lines := make([]string, v.height)
+	for i := 0; i < len(visible) && i < v.height; i++ {
+		lines[i] = trunc(visible[i])
 	}
 	for i := len(visible); i < v.height; i++ {
-		out = append(out, '\n')
+		lines[i] = ""
 	}
-	return string(out)
+	return strings.Join(lines, "\n")
 }

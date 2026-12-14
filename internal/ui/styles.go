@@ -23,4 +23,8 @@ var (
 	pickerMarkStyle   = lipgloss.NewStyle().Foreground(okColor)
 	pickerBoxStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accentDim).Padding(0, 1)
 	pickerBorderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+
+	tableHeaderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
+	tableSepStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
+	selRowStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("57"))
 )

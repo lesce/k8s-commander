@@ -113,7 +113,7 @@ func (m Model) bodyView() string {
 		return lipgloss.Place(m.width, m.bodyHeight(), lipgloss.Center, lipgloss.Center,
 			dimStyle.Render("loading…"))
 	}
-	return m.table.View()
+	return m.tview.view()
 }
 
 func emptyStateText() string {

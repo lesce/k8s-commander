@@ -5,11 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/lesce/k8s-commander/internal/kube"
 )
@@ -109,7 +107,7 @@ type Model struct {
 
 	resource kube.APIResource
 	listing  *kube.Listing
-	table    table.Model
+	tview    tableView
 
 	filter      string
 	filterInput textinput.Model
@@ -147,6 +145,9 @@ func New() Model {
 		filterInput: fi,
 		cmdInput:    ci,
 		picker:      newPicker(""),
+		// pods is always a safe default, so listings work before
+		// api-resources resolves (or even if it fails)
+		resource: kube.APIResource{Name: "pods", Namespaced: true, Kind: "Pod"},
 	}
 }
 
@@ -248,7 +249,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		cmd := tickCmd()
-		if m.mode == viewList && m.autoRefresh && !m.loading && m.contexts != nil {
+		// never fire a listing before a resource and context are known:
+		// `kubectl get ""` produces the confusing "resource type """ error
+		if m.mode == viewList && m.autoRefresh && !m.loading &&
+			len(m.contexts) > 0 && m.resource.Name != "" {
 			m.loading = true
 			return m, tea.Batch(cmd, m.loadListingCmd())
 		}
@@ -280,21 +284,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // stale
 		}
 		if msg.err != nil {
-			m.errMsg = "api-resources: " + msg.err.Error()
+			// keep the hardcoded resource; the listing from applyContext
+			// is already in flight and will surface real errors
+			m.errMsg = "api-resources: " + msg.err.Error() +
+				" — shortname lookups (:po) disabled"
 			return m, nil
 		}
 		m.apiRes = msg.res
 		// keep the current resource if the new cluster still has it,
 		// otherwise fall back to pods
-		if m.resource.Name == "" {
-			m.setResourceByName("pods")
-		} else if found, ok := kube.FindResource(m.apiRes, m.resource.Name); ok {
+		prev := m.resource.Name
+		if found, ok := kube.FindResource(m.apiRes, prev); ok {
 			m.resource = found
 		} else {
 			m.setResourceByName("pods")
 		}
-		m.loading = true
-		return m, m.loadListingCmd()
+		if m.resource.Name != prev {
+			// only reload when the resource actually changed
+			m.loading = true
+			return m, m.loadListingCmd()
+		}
+		return m, nil
 
 	case nsMsg:
 		if msg.ctx != m.kube.Context {
@@ -465,13 +475,33 @@ func (m Model) handleListKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loading = true
 			return m, m.loadListingCmd()
 		}
-	}
 
-	// navigation falls through to the table (j/k/up/down/g/G/pgup/pgdn…)
-	var cmd tea.Cmd
-	m.table, cmd = m.table.Update(msg)
-	// keep the describe/scroll state consistent with a fresh cursor
-	return m, cmd
+	case "up", "k":
+		m.tview.up(1)
+		return m, nil
+	case "down", "j":
+		m.tview.down(1)
+		return m, nil
+	case "b", "pgup":
+		m.tview.pageUp()
+		return m, nil
+	case "f", "pgdown", " ":
+		m.tview.pageDown()
+		return m, nil
+	case "u", "ctrl+u":
+		m.tview.halfUp()
+		return m, nil
+	case "d", "ctrl+d":
+		m.tview.halfDown()
+		return m, nil
+	case "g", "home":
+		m.tview.top()
+		return m, nil
+	case "G", "end":
+		m.tview.bottom()
+		return m, nil
+	}
+	return m, nil
 }
 
 func (m Model) handleDescribeKey(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -546,23 +576,18 @@ func (m *Model) applyContext(name string, initial bool) tea.Cmd {
 	if !initial {
 		m.rebuildTable() // clear old cluster's rows
 	}
-	return tea.Batch(m.loadApiResCmd(), m.loadNamespacesCmd())
+	// load the current resource right away (it defaults to pods) instead
+	// of waiting for api-resources, which may be slow or fail outright
+	m.loading = true
+	return tea.Batch(m.loadApiResCmd(), m.loadNamespacesCmd(), m.loadListingCmd())
 }
 
 func (m *Model) setResourceByName(name string) {
-	res := kube.APIResource{Name: name, Namespaced: true, Kind: kindFromPlural(name)}
+	res := kube.GuessResource(name)
 	if found, ok := kube.FindResource(m.apiRes, name); ok {
 		res = found
 	}
 	m.resource = res
-}
-
-// kindFromPlural is a crude fallback used only before api-resources loads.
-func kindFromPlural(name string) string {
-	if name == "" {
-		return name
-	}
-	return strings.ToUpper(name[:1]) + name[1:]
 }
 
 func (m Model) applyCommand(val string) (tea.Model, tea.Cmd) {
@@ -574,12 +599,17 @@ func (m Model) applyCommand(val string) (tea.Model, tea.Cmd) {
 	case "q", "quit":
 		return m, tea.Quit
 	}
-	if _, ok := kube.FindResource(m.apiRes, val); !ok {
+	if res, ok := kube.FindResource(m.apiRes, val); ok {
+		m.resource = res
+	} else if len(m.apiRes) > 0 {
 		m.errMsg = fmt.Sprintf("unknown resource type %q — try :pods or press ? for help", val)
 		return m, nil
+	} else {
+		// no catalog (api-resources failed): accept the literal plural;
+		// kubectl rejects unknown types server-side with a clear error
+		m.resource = kube.GuessResource(val)
 	}
 	m.errMsg = ""
-	m.setResourceByName(val)
 	m.loading = true
 	return m, m.loadListingCmd()
 }
@@ -640,7 +670,8 @@ func (m Model) openContainerPicker(pod string, containers []string) (tea.Model, 
 
 func (m Model) openHelp() (tea.Model, tea.Cmd) {
 	m.overlay = overlayHelp
-	m.overlayH = len(strings.Split(helpText, "\n"))
+	// the box adds a top and bottom border line to the text
+	m.overlayH = len(strings.Split(helpText, "\n")) + 2
 	m.rebuildTable()
 	return m, nil
 }
@@ -704,7 +735,7 @@ func (m Model) selectedRow() (kube.Row, bool) {
 		return kube.Row{}, false
 	}
 	rows := m.filteredRows()
-	i := m.table.Cursor()
+	i := m.tview.cursor
 	if i < 0 || i >= len(rows) {
 		return kube.Row{}, false
 	}
@@ -771,20 +802,17 @@ func (m *Model) startLogs(pod, container string) tea.Cmd {
 
 // ---- listing / table ------------------------------------------------------
 
+// applyListing swaps in a fresh listing; the table view keeps its cursor.
 func (m *Model) applyListing(l *kube.Listing) {
-	cursor := m.table.Cursor()
 	m.listing = l
 	m.rebuildTable()
-	m.table.SetCursor(min(cursor, max(0, len(l.Rows)-1)))
 }
 
 func (m *Model) applyFilter() {
 	if m.listing == nil {
 		return
 	}
-	cursor := m.table.Cursor()
 	m.rebuildTable()
-	m.table.SetCursor(min(cursor, max(0, len(m.filteredRows())-1)))
 }
 
 func (m *Model) filteredRows() []kube.Row {
@@ -831,16 +859,16 @@ func (m *Model) rebuildTable() {
 		scale = float64(avail) / float64(sum)
 	}
 
-	cols := make([]table.Column, 0, len(colsSpec))
+	cols := make([]tableColumn, 0, len(colsSpec))
 	for _, c := range colsSpec {
 		w := int(float64(c.Width) * scale)
 		if w < 4 {
 			w = 4
 		}
-		cols = append(cols, table.Column{Title: c.Title, Width: w})
+		cols = append(cols, tableColumn{Title: c.Title, Width: w})
 	}
 
-	rows := make([]table.Row, 0)
+	rows := make([]tableRow, 0)
 	for _, r := range m.filteredRows() {
 		cells := make([]string, 0, len(r.Cells)+1)
 		if nsCol >= 0 {
@@ -852,35 +880,17 @@ func (m *Model) rebuildTable() {
 		rows = append(rows, cells)
 	}
 
-	st := table.DefaultStyles()
-	st.Header = st.Header.
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderBottom(true).
-		Bold(false)
-	st.Selected = st.Selected.
-		Foreground(lipgloss.Color("15")).
-		Background(lipgloss.Color("57")).
-		Bold(false)
-	st.Cell = st.Cell.Padding(0)
-
-	t := table.New(
-		table.WithColumns(cols),
-		table.WithRows(rows),
-		table.WithHeight(body-1),
-		table.WithWidth(min(m.width-2, sum+2)),
-	)
-	t.SetStyles(st)
-	t.SetCursor(m.table.Cursor())
-	t.Focus() // without focus the table ignores navigation keys
-	m.table = t
+	m.tview.setColumns(cols)
+	m.tview.setRows(rows)
+	m.tview.setHeight(body - 2) // header + separator take two lines
 }
 
 // bodyHeight is the height available for the table/viewport body.
+// The frame layout is exactly: header 2 + overlay + body + status 1 +
+// footer 1 = height. Keep it exact: the renderer drops lines from the
+// TOP of frames taller than the window.
 func (m *Model) bodyHeight() int {
 	h := m.height - 4 // header 2, status 1, footer 1
-	if m.errMsg != "" {
-		h--
-	}
 	h -= m.overlayH
 	if h < 3 {
 		h = 3

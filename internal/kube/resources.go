@@ -34,6 +34,33 @@ func (c *Client) APIResources() ([]APIResource, error) {
 	return list.Resources, nil
 }
 
+// clusterScopedFallback is used by GuessResource when the server
+// catalog is unavailable (api-resources failed): these well-known
+// types are cluster-scoped, everything else is assumed namespaced.
+var clusterScopedFallback = map[string]bool{
+	"nodes": true, "namespaces": true, "persistentvolumes": true,
+	"storageclasses": true, "clusterroles": true, "clusterrolebindings": true,
+	"customresourcedefinitions": true, "apiservices": true, "ingressclasses": true,
+	"csidrivers": true, "csinodes": true, "runtimeclasses": true,
+	"componentstatuses": true, "volumeattachments": true,
+}
+
+// GuessResource builds a best-effort resource descriptor from a
+// plural name without the server catalog. kubectl validates the type
+// server-side, so unknown names still surface a clear error.
+func GuessResource(name string) APIResource {
+	name = strings.ToLower(strings.TrimSpace(name))
+	kind := name
+	if kind != "" {
+		kind = strings.ToUpper(name[:1]) + name[1:]
+	}
+	return APIResource{
+		Name:       name,
+		Namespaced: !clusterScopedFallback[name],
+		Kind:       kind,
+	}
+}
+
 // FindResource resolves user input (plural, singular, shortname or kind,
 // case-insensitive) to the matching catalog entry.
 func FindResource(catalog []APIResource, input string) (APIResource, bool) {

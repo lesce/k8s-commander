@@ -60,6 +60,9 @@ func main() {
 		})
 
 	case positional[0] == "api-resources":
+		if os.Getenv("MOCK_FAIL_APIRES") != "" {
+			fail("error: you don't have permission to list api-resources")
+		}
 		emit(map[string]any{
 			"kind": "APIResourceList",
 			"resources": []map[string]any{

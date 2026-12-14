@@ -16,22 +16,86 @@ type APIResource struct {
 	ShortNames []string `json:"shortNames"`
 }
 
-type apiResourceList struct {
-	Resources []APIResource `json:"resources"`
-}
-
-// APIResources returns the server's resource catalog for the selected context.
+// APIResources returns the server's resource catalog for the selected
+// context. It parses the DEFAULT table output of `kubectl api-resources`:
+// `-o json` is not portable — kubectl 1.36+ rejects it with
+// "--output json is not available", while the table format (NAME
+// SHORTNAMES APIVERSION NAMESPACED KIND) is stable across versions.
+// Parsing is header-driven, so older variants (APIGROUP) and extra
+// columns still work.
 func (c *Client) APIResources() ([]APIResource, error) {
-	out, err := c.run(false, "api-resources", "-o", "json")
+	out, err := c.run(false, "api-resources")
 	if err != nil {
 		return nil, fmt.Errorf("api-resources: %s", err)
 	}
-	var list apiResourceList
-	if err := json.Unmarshal([]byte(out), &list); err != nil {
-		return nil, fmt.Errorf("parse api-resources: %w", err)
+	res, perr := parseAPIResourcesTable(out)
+	if perr != nil {
+		return nil, fmt.Errorf("api-resources: %w", perr)
 	}
-	sort.Slice(list.Resources, func(i, j int) bool { return list.Resources[i].Name < list.Resources[j].Name })
-	return list.Resources, nil
+	sort.Slice(res, func(i, j int) bool { return res[i].Name < res[j].Name })
+	return res, nil
+}
+
+func parseAPIResourcesTable(out string) ([]APIResource, error) {
+	var header []string
+	var res []APIResource
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if header == nil {
+			if fields[0] == "NAME" {
+				header = fields
+			}
+			continue
+		}
+		switch {
+		case len(fields) == len(header):
+			// complete row
+		case len(fields) == len(header)-1:
+			// row without the optional SHORTNAMES column
+			idx := column(header, "SHORTNAMES")
+			if idx < 0 {
+				continue
+			}
+			fields = append(fields[:idx], append([]string{""}, fields[idx:]...)...)
+		default:
+			continue // not a data row
+		}
+		r := APIResource{
+			Name:       cell(header, fields, "NAME"),
+			Kind:       cell(header, fields, "KIND"),
+			Namespaced: strings.EqualFold(cell(header, fields, "NAMESPACED"), "true"),
+		}
+		if sn := cell(header, fields, "SHORTNAMES"); sn != "" {
+			r.ShortNames = strings.Split(sn, ",")
+		}
+		if r.Name != "" && r.Kind != "" {
+			res = append(res, r)
+		}
+	}
+	if len(res) == 0 {
+		return nil, fmt.Errorf("no resources parsed from table output")
+	}
+	return res, nil
+}
+
+func column(header []string, name string) int {
+	for i, h := range header {
+		if h == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func cell(header, fields []string, name string) string {
+	i := column(header, name)
+	if i < 0 || i >= len(fields) {
+		return ""
+	}
+	return fields[i]
 }
 
 // clusterScopedFallback is used by GuessResource when the server

@@ -63,20 +63,21 @@ func main() {
 		if os.Getenv("MOCK_FAIL_APIRES") != "" {
 			fail("error: you don't have permission to list api-resources")
 		}
-		emit(map[string]any{
-			"kind": "APIResourceList",
-			"resources": []map[string]any{
-				{"name": "pods", "namespaced": true, "kind": "Pod", "shortNames": []string{"po"}},
-				{"name": "deployments", "namespaced": true, "kind": "Deployment", "shortNames": []string{"deploy"}},
-				{"name": "services", "namespaced": true, "kind": "Service", "shortNames": []string{"svc"}},
-				{"name": "nodes", "namespaced": false, "kind": "Node", "shortNames": []string{"no"}},
-				{"name": "namespaces", "namespaced": false, "kind": "Namespace", "shortNames": []string{"ns"}},
-				{"name": "events", "namespaced": true, "kind": "Event", "shortNames": []string{"ev"}},
-				{"name": "jobs", "namespaced": true, "kind": "Job"},
-				{"name": "ingresses", "namespaced": true, "kind": "Ingress", "shortNames": []string{"ing"}},
-				{"name": "crontabs", "namespaced": true, "kind": "CronTab", "shortNames": []string{"ct"}},
-			},
-		})
+		// same table shape as real kubectl (v1.36 rejects `-o json`)
+		fmt.Print(`NAME                              SHORTNAMES   APIVERSION                    NAMESPACED   KIND
+bindings                                       v1                            true         Binding
+componentstatuses                 cs           v1                            false        ComponentStatus
+configmaps                        cm           v1                            true         ConfigMap
+crontabs                          ct           stable.example.com/v1         true         CronTab
+deployments                       deploy       apps/v1                       true         Deployment
+events                            ev           v1                            true         Event
+ingresses                         ing          networking.k8s.io/v1          true         Ingress
+jobs                                           batch/v1                      true         Job
+namespaces                        ns           v1                            false        Namespace
+nodes                             no           v1                            false        Node
+pods                              po           v1                            true         Pod
+services                          svc          v1                            true         Service
+`)
 
 	case positional[0] == "get" && len(positional) >= 2:
 		if ctx == "mock-broken" {

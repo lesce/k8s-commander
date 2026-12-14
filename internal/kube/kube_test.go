@@ -154,6 +154,19 @@ func TestAPIResourcesAndFind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("APIResources: %v", err)
 	}
+	if len(res) != 12 {
+		t.Fatalf("catalog size = %d, want 12", len(res))
+	}
+	// jobs has no shortnames: exercises the optional-column row parsing
+	var jobs APIResource
+	for _, r := range res {
+		if r.Name == "jobs" {
+			jobs = r
+		}
+	}
+	if jobs.Kind != "Job" || !jobs.Namespaced || len(jobs.ShortNames) != 0 {
+		t.Errorf("jobs entry = %+v", jobs)
+	}
 	cases := map[string]string{
 		"pods":        "pods",
 		"po":          "pods",
@@ -356,6 +369,55 @@ func TestListEmptyAndBrokenContexts(t *testing.T) {
 		t.Fatal("broken context should error")
 	} else if !strings.Contains(err.Error(), "refused") {
 		t.Errorf("broken error = %q, want connection refused text", err.Error())
+	}
+}
+
+// TestParseAPIResourcesTable covers the header-driven parser against
+// kubectl output variants: current APIVERSION columns, the older
+// APIGROUP header, multi-entry shortnames and rows without shortnames.
+func TestParseAPIResourcesTable(t *testing.T) {
+	// current format (kubectl ≥1.20)
+	out := `NAME                              SHORTNAMES   APIVERSION                    NAMESPACED   KIND
+pods                              po           v1                            true         Pod
+customresourcedefinitions         crd,crds     apiextensions.k8s.io/v1      false        CustomResourceDefinition
+jobs                                           batch/v1                      true         Job
+services                          svc          v1                            true         Service
+`
+	res, err := parseAPIResourcesTable(out)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(res) != 4 {
+		t.Fatalf("rows = %d, want 4", len(res))
+	}
+	if res[0].Kind != "Pod" || !res[0].Namespaced {
+		t.Errorf("pods = %+v", res[0])
+	}
+	if res[1].Name != "customresourcedefinitions" || res[1].Namespaced {
+		t.Errorf("crds = %+v", res[1])
+	}
+	if len(res[1].ShortNames) != 2 || res[1].ShortNames[1] != "crds" {
+		t.Errorf("crd shortnames = %v", res[1].ShortNames)
+	}
+	if len(res[2].ShortNames) != 0 {
+		t.Errorf("jobs shortnames = %v, want none", res[2].ShortNames)
+	}
+
+	// older APIGROUP header still parses
+	out = `NAME                       SHORTNAMES   APIGROUP                    NAMESPACED   KIND
+pods                       po           core                        true         Pod
+`
+	res, err = parseAPIResourcesTable(out)
+	if err != nil {
+		t.Fatalf("parse apigroup: %v", err)
+	}
+	if len(res) != 1 || res[0].Kind != "Pod" {
+		t.Errorf("apigroup parse = %+v", res)
+	}
+
+	// unparseable output must error, not return an empty catalog
+	if _, err := parseAPIResourcesTable("something odd"); err == nil {
+		t.Error("garbage output must produce an error")
 	}
 }
 

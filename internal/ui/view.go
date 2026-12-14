@@ -19,12 +19,14 @@ const helpText = `  k8s-commander — keys
   c              switch cluster context
   n              switch namespace (or all namespaces)
   l              stream logs of selected pod
+  s              open a shell in the selected pod (bash, falls back to sh)
   r              refresh now
   a              pause/resume auto-refresh (5s)
   g / G          top / bottom
   q              quit (esc goes back one level)
 
-  k8s-commander is read-only: it never mutates your cluster.`
+  k8s-commander's UI is read-only: it never mutates your cluster.
+  The shell (s) runs inside the pod — what happens there is on you.`
 
 // lineCount is the rendered height of the picker, used to shrink the
 // table behind it.
@@ -189,6 +191,7 @@ func (m Model) footerView() string {
 	return strings.Join([]string{
 		keyHint("enter", "describe"),
 		keyHint("l", "logs"),
+		keyHint("s", "shell"),
 		keyHint("1-6", "resource"),
 		keyHint(":", "type"),
 		keyHint("/", "filter"),

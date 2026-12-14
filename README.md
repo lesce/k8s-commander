@@ -23,6 +23,7 @@ k8s-commander ctx mock-dev ns default pod (6)
 | `/`           | Filter by name                                             |
 | `enter`       | Describe the selected object                               |
 | `l`           | Stream logs of the selected pod (container picker if multi-container) |
+| `s`           | Shell into the selected pod (`kubectl exec -it`, bash → sh fallback) |
 | `c`           | Switch cluster/context (kubeconfig file + context)        |
 | `n`           | Switch namespace (or all namespaces)                       |
 | `r`           | Refresh now                                                |
@@ -85,7 +86,9 @@ kubectl's own default (`$KUBECONFIG`, `~/.kube/config`).
 
 ## Design notes
 
-- **Read-only.** k8s-commander never mutates your cluster.
+- **Read-only UI.** k8s-commander itself never mutates your cluster;
+  `s` suspends the TUI and drops you into an interactive
+  `kubectl exec -it` shell — what you run inside the pod is up to you.
 - **Context switching is session-local.** Selecting a context in the UI
   passes `--context` to every kubectl call; it does *not* rewrite your
   kubeconfig, so your shell's default context is untouched after you

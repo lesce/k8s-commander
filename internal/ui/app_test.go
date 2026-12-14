@@ -240,6 +240,103 @@ func TestClusterSwitching(t *testing.T) {
 	}
 }
 
+// shellHarness runs the app and lets drive navigate and trigger the
+// exec (including picker steps), ending at the shell banner. In a real
+// terminal stdin is the TTY, so cmd.Run returns when the shell exits;
+// in this harness stdin is a pipe that Run() also waits on — so the
+// writer is closed once the banner appeared. Quit goes through p.Send
+// because the read loop ends at pipe EOF.
+func shellHarness(t *testing.T, drive func(send func(string), wait func(string))) {
+	t.Helper()
+	t.Setenv("K8S_COMMANDER_KUBECTL", mockKubectl)
+
+	var out lockedBuffer
+	inR, inW := io.Pipe()
+	p := tea.NewProgram(New(""), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+	time.Sleep(150 * time.Millisecond)
+	p.Send(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	send := func(keys string) {
+		t.Helper()
+		if _, err := inW.Write([]byte(keys)); err != nil {
+			t.Fatalf("write keys %q: %v", keys, err)
+		}
+	}
+	wait := func(what string) {
+		t.Helper()
+		if !waitFor(4*time.Second, func() bool { return strings.Contains(out.String(), what) }) {
+			s := out.String()
+			if len(s) > 2000 {
+				s = s[len(s)-2000:]
+			}
+			t.Fatalf("timed out waiting for %q, screen tail:\n%s", what, s)
+		}
+	}
+
+	wait("web-7d9c5f6b8-x2k4p")
+	drive(send, wait)
+	// hand the exec's stdin copier an EOF so kubectl's Run() returns
+	_ = inW.Close()
+	wait("shell session ended")
+	if strings.Contains(out.String(), `resource type ""`) {
+		t.Error("listing must survive the exec round-trip")
+	}
+	p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("program exited with error: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("program did not quit")
+	}
+}
+
+// TestShellExecSingleContainer: a single-container pod execs straight
+// away, pinned to its only container.
+func TestShellExecSingleContainer(t *testing.T) {
+	shellHarness(t, func(send func(string), wait func(string)) {
+		send("s") // cursor 0 = completed-28f5d, one container
+		wait("mock shell: connected to completed-28f5d (container app)")
+	})
+}
+
+// TestShellExecMultiContainer: multi-container pods get a picker that
+// must NOT offer "(all containers)" (exec needs exactly one).
+func TestShellExecMultiContainer(t *testing.T) {
+	shellHarness(t, func(send func(string), wait func(string)) {
+		for range 3 {
+			send("j")
+			time.Sleep(30 * time.Millisecond)
+		}
+		send("s")
+		wait("containers · multi-5f4d9b7c8-y3z1q")
+		send("\r") // first container = app
+		wait("mock shell: connected to multi-5f4d9b7c8-y3z1q (container app)")
+	})
+}
+
+// TestShellExecPickerHasNoAllOption asserts the exec picker content.
+func TestShellExecPickerHasNoAllOption(t *testing.T) {
+	m := New("")
+	m.width, m.height = 100, 30
+	mm, _ := m.openContainerPicker("p1", []string{"app", "sidecar"}, "exec")
+	m2 := mm.(Model)
+	if strings.Contains(m2.picker.view(), "(all containers)") {
+		t.Error("exec picker must not offer all containers")
+	}
+	mm, _ = m.openContainerPicker("p1", []string{"app", "sidecar"}, "logs")
+	m2 = mm.(Model)
+	if !strings.Contains(m2.picker.view(), "(all containers)") {
+		t.Error("logs picker must still offer all containers")
+	}
+}
+
 // TestStartupWhenCatalogFails reproduces a user-reported bug: when
 // api-resources fails (or is slow), the refresh tick fired a listing
 // with an empty resource name, producing `the server doesn't have a

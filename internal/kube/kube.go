@@ -234,6 +234,27 @@ func (c *Client) PodContainers(pod string) ([]string, error) {
 	return names, nil
 }
 
+// shellScript prefers bash and falls back to sh, so any image with a
+// POSIX shell gets a session. Run via sh -c so the fallback happens
+// inside the container.
+const shellScript = "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+
+// ExecShellCmd builds the interactive `kubectl exec -it` command for a
+// pod. The caller runs it attached to the terminal (tea.ExecProcess):
+// the TUI suspends, kubectl owns the TTY, and the UI resumes when the
+// shell exits. An empty container lets kubectl pick the default one.
+func (c *Client) ExecShellCmd(pod, container string) *exec.Cmd {
+	args := []string{"exec", "-it"}
+	if container != "" {
+		args = append(args, "--container="+container)
+	}
+	args = append(args, pod, "--", "sh", "-c", shellScript)
+	full := append([]string{KubectlPath()}, c.args(true, args...)...)
+	cmd := exec.Command(full[0], full[1:]...)
+	cmd.Env = c.env()
+	return cmd
+}
+
 // RawGet returns the raw JSON of a single object (used by tests and helpers).
 func (c *Client) RawGet(kindSpecific bool, resource, name string) (string, error) {
 	return c.run(kindSpecific, "get", resource, name, "-o", "json")

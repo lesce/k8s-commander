@@ -86,6 +86,10 @@ type describeMsg struct {
 type logsLineMsg string
 type logsClosedMsg struct{}
 
+// execDoneMsg is sent when the interactive pod shell exits and the
+// terminal is handed back to the TUI.
+type execDoneMsg struct{ err error }
+
 // ---- model ---------------------------------------------------------------
 
 // Model is the root bubbletea model for k8s-commander.
@@ -119,6 +123,7 @@ type Model struct {
 
 	picker        picker
 	pickerPod     string // pod awaiting a container choice
+	pickerAction  string // why: "logs" or "exec"
 	describe      viewport.Model
 	describeTitle string
 	logs          linesViewer
@@ -346,12 +351,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case containersMsg:
 		if msg.err != nil {
 			m.errMsg = msg.err.Error()
+			m.pickerAction = ""
 			return m, nil
 		}
 		if len(msg.containers) <= 1 {
-			return m, m.startLogs(msg.pod, "")
+			pod := msg.pod
+			action := m.pickerAction
+			m.pickerAction = ""
+			if action == "exec" {
+				container := ""
+				if len(msg.containers) > 0 {
+					container = msg.containers[0]
+				}
+				return m, m.startExec(pod, container)
+			}
+			return m, m.startLogs(pod, "")
 		}
-		return m.openContainerPicker(msg.pod, msg.containers)
+		return m.openContainerPicker(msg.pod, msg.containers, m.pickerAction)
 
 	case describeMsg:
 		if msg.err != nil {
@@ -378,6 +394,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "log stream ended"
 		}
 		return m, nil
+
+	case execDoneMsg:
+		// the pod may have changed while you were in the shell
+		m.loading = true
+		if msg.err != nil {
+			m.errMsg = "exec: " + msg.err.Error()
+			m.status = ""
+		} else {
+			m.errMsg = ""
+			m.status = "shell session ended"
+		}
+		return m, m.loadListingCmd()
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
@@ -480,6 +508,8 @@ func (m Model) handleListKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "l":
 		return m.logsForSelected()
+	case "s":
+		return m.shellForSelected()
 	case "enter":
 		return m.describeSelected()
 	case "1", "2", "3", "4", "5", "6":
@@ -713,8 +743,13 @@ func (m Model) openNamespaces() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) openContainerPicker(pod string, containers []string) (tea.Model, tea.Cmd) {
-	items := []pickerItem{{label: "(all containers)", sub: pod}}
+// openContainerPicker asks which container to use. Logs additionally
+// offer "(all containers)"; exec needs exactly one, so it does not.
+func (m Model) openContainerPicker(pod string, containers []string, action string) (tea.Model, tea.Cmd) {
+	items := make([]pickerItem, 0, len(containers)+1)
+	if action == "logs" {
+		items = append(items, pickerItem{label: "(all containers)", sub: pod})
+	}
 	for _, c := range containers {
 		items = append(items, pickerItem{label: c, sub: pod})
 	}
@@ -722,6 +757,7 @@ func (m Model) openContainerPicker(pod string, containers []string) (tea.Model, 
 	p.setItems(items)
 	m.picker = p
 	m.pickerPod = pod
+	m.pickerAction = action
 	m.overlay = overlayContainers
 	m.overlayH = p.lineCount()
 	m.rebuildTable()
@@ -755,6 +791,7 @@ func (m Model) handleOverlayKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.overlay = overlayNone
 		m.overlayH = 0
 		m.pickerPod = ""
+		m.pickerAction = ""
 		m.rebuildTable()
 		return m, nil
 	case pickerSelect:
@@ -784,10 +821,15 @@ func (m Model) handleOverlayKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.loadListingCmd()
 		case overlayContainers:
 			pod := m.pickerPod
+			action := m.pickerAction
 			m.pickerPod = ""
-			var container string
-			if idx > 0 {
-				container = m.picker.items[idx].label
+			m.pickerAction = ""
+			container := m.picker.items[idx].label
+			if action == "logs" && idx == 0 {
+				container = "" // (all containers)
+			}
+			if action == "exec" {
+				return m, m.startExec(pod, container)
 			}
 			return m, m.startLogs(pod, container)
 		}
@@ -837,6 +879,22 @@ func (m Model) logsForSelected() (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
+	m.pickerAction = "logs"
+	return m, m.containersCmd(row.Name)
+}
+
+// shellForSelected opens an interactive shell (kubectl exec -it) in
+// the selected pod; multi-container pods get a container picker first.
+func (m Model) shellForSelected() (tea.Model, tea.Cmd) {
+	if m.resource.Name != "pods" {
+		m.status = "a shell is available on the pods view (press 1)"
+		return m, nil
+	}
+	row, ok := m.selectedRow()
+	if !ok {
+		return m, nil
+	}
+	m.pickerAction = "exec"
 	return m, m.containersCmd(row.Name)
 }
 
@@ -863,6 +921,18 @@ func (m *Model) startLogs(pod, container string) tea.Cmd {
 	m.errMsg = ""
 	m.status = ""
 	return listenLogs(stream.Lines())
+}
+
+// startExec suspends the TUI and hands the terminal to
+// `kubectl exec -it`; the UI resumes when the shell exits.
+func (m *Model) startExec(pod, container string) tea.Cmd {
+	c := *m.kube
+	cmd := c.ExecShellCmd(pod, container)
+	m.errMsg = ""
+	m.status = ""
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return execDoneMsg{err: err}
+	})
 }
 
 // ---- listing / table ------------------------------------------------------

@@ -470,6 +470,32 @@ func TestNamespaces(t *testing.T) {
 	}
 }
 
+func TestExecShellArgs(t *testing.T) {
+	echoKubectl(t)
+	c := &Client{Kubeconfig: "/kc", Context: "ctx-a", Namespace: "ns1"}
+
+	run := func(pod, container string) string {
+		t.Helper()
+		out, err := c.ExecShellCmd(pod, container).Output()
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return strings.Join(strings.Fields(string(out)), " ")
+	}
+
+	got := run("web-1", "app")
+	want := "KUBECONFIG=/kc --context=ctx-a --namespace=ns1 exec -it --container=app web-1 -- sh -c " + shellScript
+	if got != want {
+		t.Errorf("exec args =\n  %v\nwant\n  %v", got, want)
+	}
+
+	got = run("web-1", "")
+	want = "KUBECONFIG=/kc --context=ctx-a --namespace=ns1 exec -it web-1 -- sh -c " + shellScript
+	if got != want {
+		t.Errorf("exec args (no container) =\n  %v\nwant\n  %v", got, want)
+	}
+}
+
 func TestDescribe(t *testing.T) {
 	withMock(t)
 	c := &Client{Context: "mock-dev", Namespace: "default"}

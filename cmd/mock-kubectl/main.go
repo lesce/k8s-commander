@@ -151,6 +151,20 @@ services                          svc          v1                            tru
 		name := positional[len(positional)-1]
 		fmt.Printf("Name:             %s\nNamespace:        default\nPriority:         0\nNode:             mock-control-plane/192.168.64.2\nStart Time:       Mon, 1 Jan 2026 10:00:00 +0000\nStatus:           Running\nIP:               10.244.0.5\nContainers:\n  app:\n    Image:      nginx:1.27\n    Port:       80/TCP\n    State:      Running\nConditions:\n  Type           Status\n  Ready          True\nEvents:\n  Type    Reason     Age   From               Message\n  ----    ------     ----  ----               -------\n  Normal  Scheduled  2m    default-scheduler  Successfully assigned default/%s to mock-control-plane\n  Warning  Message    1m    kubelet           This is an intentionally very long event message used to exercise word wrapping inside the describe view, because kubectl describe output lines can exceed the terminal width and must not be cut off but wrapped at spaces instead, mid-sentence, ideally without breaking anything.\n", name, name)
 
+	case positional[0] == "exec" && len(positional) >= 2:
+		// a fake interactive shell: prints a banner and exits. It must
+		// NOT read stdin, or non-TTY test harnesses would hang waiting
+		// for EOF on a pipe that never closes.
+		pod := positional[1]
+		container := "default"
+		for _, a := range args {
+			if strings.HasPrefix(a, "--container=") {
+				container = strings.TrimPrefix(a, "--container=")
+			}
+		}
+		fmt.Printf("mock shell: connected to %s (container %s)\n", pod, container)
+		fmt.Println("mock shell: exit 0")
+
 	case positional[0] == "logs" && len(positional) >= 2:
 		pod := positional[len(positional)-1]
 		container := "all"

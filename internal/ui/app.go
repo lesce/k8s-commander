@@ -46,19 +46,17 @@ const (
 
 type tickMsg time.Time
 
-type contextsMsg struct {
-	contexts []kube.Context
-	current  string
-	err      error
-}
+type clustersMsg struct{ clusters []kube.Cluster }
 
 type apiResMsg struct {
+	kc  string
 	ctx string
 	res []kube.APIResource
 	err error
 }
 
 type listingMsg struct {
+	kc      string
 	ctx     string
 	ns      string
 	resName string
@@ -67,6 +65,7 @@ type listingMsg struct {
 }
 
 type nsMsg struct {
+	kc         string
 	ctx        string
 	namespaces []string
 	err        error
@@ -99,11 +98,16 @@ type Model struct {
 	overlay overlayKind
 	input   inputKind
 
-	contexts       []kube.Context
+	// cluster = one kubeconfig file (ka/kb style); switching pins both
+	// the file and one of its contexts
+	kubeconfig     string // raw --kubeconfig value from startup
+	clusters       []kube.Cluster
+	clusterPath    string // active cluster's kubeconfig path
 	contextsLoaded bool
 	contextName    string
 	namespaces     []string
 	apiRes         []kube.APIResource
+	pickerRefs     []clusterRef // maps picker rows to cluster+context
 
 	resource kube.APIResource
 	listing  *kube.Listing
@@ -128,8 +132,16 @@ type Model struct {
 	overlayH    int
 }
 
-// New returns the initial model.
-func New() Model {
+// clusterRef maps one picker row to a cluster file and a context in it.
+type clusterRef struct {
+	cluster kube.Cluster
+	ctx     string
+	broken  bool // selecting shows the load error instead of switching
+}
+
+// New returns the initial model. kubeconfig is the --kubeconfig value
+// (empty = kubectl's own default resolution).
+func New(kubeconfig string) Model {
 	fi := textinput.New()
 	fi.Prompt = "/"
 	fi.CharLimit = 200
@@ -140,6 +152,7 @@ func New() Model {
 
 	return Model{
 		kube:        &kube.Client{},
+		kubeconfig:  kubeconfig,
 		mode:        viewList,
 		autoRefresh: true,
 		filterInput: fi,
@@ -151,26 +164,26 @@ func New() Model {
 	}
 }
 
-// Init loads the kubeconfig contexts and starts the refresh ticker.
+// Init loads the kubeconfig clusters and starts the refresh ticker.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(loadContextsCmd, tickCmd())
+	return tea.Batch(loadClustersCmd(m.kubeconfig), tickCmd())
 }
 
 func tickCmd() tea.Cmd {
 	return tea.Tick(refreshInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-func loadContextsCmd() tea.Msg {
-	ctxs, cur, err := kube.Contexts()
-	return contextsMsg{contexts: ctxs, current: cur, err: err}
+func loadClustersCmd(kubeconfig string) tea.Cmd {
+	return func() tea.Msg {
+		return clustersMsg{clusters: kube.Clusters(kubeconfig)}
+	}
 }
 
 func (m *Model) loadApiResCmd() tea.Cmd {
 	c := *m.kube
-	ctx := c.Context
 	return func() tea.Msg {
 		res, err := c.APIResources()
-		return apiResMsg{ctx: ctx, res: res, err: err}
+		return apiResMsg{kc: c.Kubeconfig, ctx: c.Context, res: res, err: err}
 	}
 }
 
@@ -179,7 +192,7 @@ func (m *Model) loadListingCmd() tea.Cmd {
 	res := m.resource
 	return func() tea.Msg {
 		l, err := c.List(res)
-		return listingMsg{ctx: c.Context, ns: c.Namespace, resName: res.Name, listing: l, err: err}
+		return listingMsg{kc: c.Kubeconfig, ctx: c.Context, ns: c.Namespace, resName: res.Name, listing: l, err: err}
 	}
 }
 
@@ -187,7 +200,7 @@ func (m *Model) loadNamespacesCmd() tea.Cmd {
 	c := *m.kube
 	return func() tea.Msg {
 		ns, err := c.Namespaces()
-		return nsMsg{ctx: c.Context, namespaces: ns, err: err}
+		return nsMsg{kc: c.Kubeconfig, ctx: c.Context, namespaces: ns, err: err}
 	}
 }
 
@@ -252,35 +265,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// never fire a listing before a resource and context are known:
 		// `kubectl get ""` produces the confusing "resource type """ error
 		if m.mode == viewList && m.autoRefresh && !m.loading &&
-			len(m.contexts) > 0 && m.resource.Name != "" {
+			m.totalContexts() > 0 && m.resource.Name != "" {
 			m.loading = true
 			return m, tea.Batch(cmd, m.loadListingCmd())
 		}
 		return m, cmd
 
-	case contextsMsg:
-		if msg.err != nil {
-			m.errMsg = msg.err.Error()
-			m.contexts = nil
-			return m, nil
-		}
-		m.contexts = msg.contexts
+	case clustersMsg:
+		m.clusters = msg.clusters
 		m.contextsLoaded = true
-		if len(msg.contexts) == 0 {
-			// the empty-state body explains what to do
+		if m.contextName == "" {
+			// pick the first cluster that has contexts; within it the
+			// file's current-context, else its first context
+			for _, cl := range m.clusters {
+				if len(cl.Contexts) == 0 {
+					continue
+				}
+				ctx := cl.Current
+				if ctx == "" {
+					ctx = cl.Contexts[0].Name
+				}
+				return m, m.applyCluster(cl, ctx, true)
+			}
+			// no usable contexts anywhere; the empty-state body explains
 			m.errMsg = ""
-			return m, nil
-		}
-		if msg.current == "" && len(msg.contexts) > 0 {
-			msg.current = msg.contexts[0].Name
-		}
-		if m.contextName == "" && msg.current != "" {
-			return m, m.applyContext(msg.current, true)
 		}
 		return m, nil
 
 	case apiResMsg:
-		if msg.ctx != m.kube.Context {
+		if msg.kc != m.kube.Kubeconfig || msg.ctx != m.kube.Context {
 			return m, nil // stale
 		}
 		if msg.err != nil {
@@ -307,7 +320,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case nsMsg:
-		if msg.ctx != m.kube.Context {
+		if msg.kc != m.kube.Kubeconfig || msg.ctx != m.kube.Context {
 			return m, nil
 		}
 		if msg.err != nil {
@@ -317,7 +330,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.namespaces = msg.namespaces
 
 	case listingMsg:
-		if msg.ctx != m.kube.Context || msg.ns != m.kube.Namespace || msg.resName != m.resource.Name {
+		if msg.kc != m.kube.Kubeconfig || msg.ctx != m.kube.Context ||
+			msg.ns != m.kube.Namespace || msg.resName != m.resource.Name {
 			return m, nil // stale
 		}
 		m.loading = false
@@ -554,25 +568,43 @@ func (m Model) handleLogsKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// totalContexts counts contexts across all clusters.
+func (m *Model) totalContexts() int {
+	n := 0
+	for _, cl := range m.clusters {
+		n += len(cl.Contexts)
+	}
+	return n
+}
+
 // ---- actions -------------------------------------------------------------
 
-// applyContext switches the active cluster context and reloads everything.
-func (m *Model) applyContext(name string, initial bool) tea.Cmd {
+// applyCluster pins both the kubeconfig file and one of its contexts.
+// Pinning the file is what makes switching between clusters work even
+// when their kubeconfigs reuse context names: kubectl's merged view
+// resolves a duplicated --context to the first file only.
+func (m *Model) applyCluster(cl kube.Cluster, ctxName string, initial bool) tea.Cmd {
 	var ctxDef string
-	for _, c := range m.contexts {
-		if c.Name == name {
+	for _, c := range cl.Contexts {
+		if c.Name == ctxName {
 			ctxDef = c.Namespace
 		}
 	}
-	m.contextName = name
-	m.kube.Context = name
+	m.clusterPath = cl.Path
+	m.contextName = ctxName
+	m.kube.Kubeconfig = cl.Path
+	m.kube.Context = ctxName
 	m.kube.Namespace = ctxDef
 	if m.kube.Namespace == "" {
 		m.kube.Namespace = "default"
 	}
 	m.namespaces = nil
 	m.errMsg = ""
-	m.status = "context: " + name
+	if cl.Name != "" {
+		m.status = "cluster: " + cl.Name + " · context: " + ctxName
+	} else {
+		m.status = "context: " + ctxName
+	}
 	if !initial {
 		m.rebuildTable() // clear old cluster's rows
 	}
@@ -614,16 +646,44 @@ func (m Model) applyCommand(val string) (tea.Model, tea.Cmd) {
 	return m, m.loadListingCmd()
 }
 
+// openContexts lists every cluster (kubeconfig file) and every context
+// in it. When more than one cluster is configured, the sub label shows
+// which file a context belongs to; picking an entry pins both.
 func (m Model) openContexts() (tea.Model, tea.Cmd) {
-	items := make([]pickerItem, 0, len(m.contexts))
-	for _, c := range m.contexts {
-		items = append(items, pickerItem{
-			label: c.Name,
-			sub:   c.Cluster + " · " + c.AuthInfo,
-			mark:  c.Name == m.contextName,
-		})
+	multi := 0
+	for _, cl := range m.clusters {
+		if len(cl.Contexts) > 0 {
+			multi++
+		}
 	}
-	p := newPicker("contexts")
+
+	items := make([]pickerItem, 0)
+	refs := make([]clusterRef, 0)
+	for _, cl := range m.clusters {
+		if cl.Err != nil {
+			items = append(items, pickerItem{
+				label: cl.Name,
+				sub:   "✗ " + truncateLine(cl.Err.Error(), 40),
+			})
+			refs = append(refs, clusterRef{cluster: cl, broken: true})
+			continue
+		}
+		for _, c := range cl.Contexts {
+			sub := c.Cluster + " · " + c.AuthInfo
+			if multi > 1 {
+				sub = cl.Name + " · " + sub
+			}
+			items = append(items, pickerItem{
+				label: c.Name,
+				sub:   sub,
+				mark:  cl.Path == m.clusterPath && c.Name == m.contextName,
+			})
+			refs = append(refs, clusterRef{cluster: cl, ctx: c.Name})
+		}
+	}
+	m.pickerRefs = refs
+
+	p := newPicker("clusters · contexts")
 	p.setItems(items)
 	m.picker = p
 	m.overlay = overlayContexts
@@ -704,8 +764,13 @@ func (m Model) handleOverlayKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuildTable()
 		switch kind {
 		case overlayContexts:
-			if idx >= 0 && idx < len(m.contexts) {
-				return m, m.applyContext(m.contexts[idx].Name, false)
+			if idx >= 0 && idx < len(m.pickerRefs) {
+				ref := m.pickerRefs[idx]
+				if ref.broken {
+					m.status = "cluster " + ref.cluster.Name + " unavailable: " + ref.cluster.Err.Error()
+					return m, nil
+				}
+				return m, m.applyCluster(ref.cluster, ref.ctx, false)
 			}
 		case overlayNamespaces:
 			if idx == 0 {

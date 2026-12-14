@@ -70,7 +70,7 @@ func TestAppSmoke(t *testing.T) {
 
 	var out lockedBuffer
 	inR, inW := io.Pipe()
-	p := tea.NewProgram(New(), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
+	p := tea.NewProgram(New(""), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
 
 	done := make(chan error, 1)
 	go func() {
@@ -169,6 +169,77 @@ func TestAppSmoke(t *testing.T) {
 	}
 }
 
+// TestClusterSwitching drives the ka/kb workflow: two kubeconfig
+// files as clusters. Switching must pin BOTH the file and the context
+// — the mock serves data keyed on the pinned KUBECONFIG, so an empty
+// listing after the switch proves cluster-b was actually selected
+// (and would have failed loudly on any merged-config call).
+func TestClusterSwitching(t *testing.T) {
+	t.Setenv("K8S_COMMANDER_KUBECTL", mockKubectl)
+	kubeconfig := "../../testdata/kubeconfigs/cluster-a.yaml:../../testdata/kubeconfigs/cluster-b.yaml"
+
+	var out lockedBuffer
+	inR, inW := io.Pipe()
+	p := tea.NewProgram(New(kubeconfig), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+	time.Sleep(150 * time.Millisecond)
+	p.Send(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	send := func(keys string) {
+		t.Helper()
+		if _, err := inW.Write([]byte(keys)); err != nil {
+			t.Fatalf("write keys %q: %v", keys, err)
+		}
+	}
+	wait := func(what string) {
+		t.Helper()
+		if !waitFor(4*time.Second, func() bool { return strings.Contains(out.String(), what) }) {
+			s := out.String()
+			if len(s) > 2000 {
+				s = s[len(s)-2000:]
+			}
+			t.Fatalf("timed out waiting for %q, screen tail:\n%s", what, s)
+		}
+	}
+
+	// cluster-a is active: header, cluster chip and its pods
+	wait("web-7d9c5f6b8-x2k4p")
+	for _, want := range []string{
+		"ctx ctx-a",
+		"cl cluster-a", // cluster chip only shown with multiple clusters
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("initial view missing %q", want)
+		}
+	}
+
+	// the picker lists both clusters' contexts, each with its file
+	send("c")
+	wait("cluster-b · cluster-b · admin-b")
+	send("j") // move to ctx-b
+	send("\r")
+
+	// switching pins cluster-b: header updates and the listing comes
+	// back empty (the mock serves cluster-b as an empty cluster)
+	wait("ctx ctx-b")
+	wait("cl cluster-b")
+	wait("pod (0)")
+
+	send("q")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("program exited with error: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("program did not quit after q")
+	}
+}
+
 // TestStartupWhenCatalogFails reproduces a user-reported bug: when
 // api-resources fails (or is slow), the refresh tick fired a listing
 // with an empty resource name, producing `the server doesn't have a
@@ -179,7 +250,7 @@ func TestStartupWhenCatalogFails(t *testing.T) {
 
 	var out lockedBuffer
 	inR, inW := io.Pipe()
-	p := tea.NewProgram(New(), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
+	p := tea.NewProgram(New(""), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
 	done := make(chan error, 1)
 	go func() {
 		_, err := p.Run()
@@ -232,7 +303,7 @@ func TestLogsFlow(t *testing.T) {
 
 	var out lockedBuffer
 	inR, inW := io.Pipe()
-	p := tea.NewProgram(New(), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
+	p := tea.NewProgram(New(""), tea.WithInput(inR), tea.WithOutput(&out), tea.WithoutSignalHandler())
 
 	done := make(chan error, 1)
 	go func() {

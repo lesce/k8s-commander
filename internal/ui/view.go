@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/lesce/k8s-commander/internal/kube"
 )
 
 const helpText = `  k8s-commander — keys
@@ -64,6 +66,10 @@ func (m Model) headerView() string {
 
 	var right []string
 	right = append(right, left, ctx, ns)
+	// show which cluster (kubeconfig file) is active when several exist
+	if len(m.clusters) > 1 && m.clusterPath != "" {
+		right = append(right, dimStyle.Render(" cl ")+headerStyle.Render(kube.DisplayName(m.clusterPath)))
+	}
 	if m.resource.Name != "" {
 		label := m.resource.Kind
 		if label == "" {
@@ -101,7 +107,7 @@ func (m Model) bodyView() string {
 		return lipgloss.Place(m.width, m.bodyHeight(), lipgloss.Center, lipgloss.Center,
 			dimStyle.Render("loading…"))
 	}
-	if len(m.contexts) == 0 {
+	if m.totalContexts() == 0 {
 		return lipgloss.Place(m.width, m.bodyHeight(), lipgloss.Center, lipgloss.Center,
 			dimStyle.Render(emptyStateText()))
 	}

@@ -13,10 +13,14 @@ import (
 // taller than the window makes bubbletea's renderer drop lines from
 // the TOP — which once silently beheaded the header row.
 func TestFrameHeightInvariant(t *testing.T) {
-	m := New()
+	m := New("")
 	m.width, m.height = 100, 30
 	m.contextsLoaded = true
-	m.contexts = []kube.Context{{Name: "a", Cluster: "ca"}, {Name: "b", Cluster: "cb"}}
+	m.clusters = []kube.Cluster{{
+		Name:     "a",
+		Path:     "/tmp/a",
+		Contexts: []kube.Context{{Name: "a", Cluster: "ca"}, {Name: "b", Cluster: "cb"}},
+	}}
 	m.contextName = "a"
 	m.kube.Context = "a"
 	m.kube.Namespace = "default"

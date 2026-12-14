@@ -49,15 +49,38 @@ func main() {
 
 	switch {
 	case positional[0] == "config" && len(positional) > 1 && positional[1] == "view":
-		emit(map[string]any{
-			"kind":            "Config",
-			"current-context": "mock-dev",
-			"contexts": []map[string]any{
-				{"name": "mock-dev", "context": map[string]any{"cluster": "mock-dev-cluster", "user": "dev"}},
-				{"name": "mock-prod", "context": map[string]any{"cluster": "mock-prod-cluster", "user": "prod", "namespace": "prod"}},
-				{"name": "mock-broken", "context": map[string]any{"cluster": "mock-broken-cluster", "user": "broken"}},
-			},
-		})
+		kc := os.Getenv("KUBECONFIG")
+		switch {
+		case kc == "":
+			// kubectl's default resolution: the classic 3-context fixture
+			emit(map[string]any{
+				"kind":            "Config",
+				"current-context": "mock-dev",
+				"contexts": []map[string]any{
+					{"name": "mock-dev", "context": map[string]any{"cluster": "mock-dev-cluster", "user": "dev"}},
+					{"name": "mock-prod", "context": map[string]any{"cluster": "mock-prod-cluster", "user": "prod", "namespace": "prod"}},
+					{"name": "mock-broken", "context": map[string]any{"cluster": "mock-broken-cluster", "user": "broken"}},
+				},
+			})
+		case strings.HasSuffix(kc, "cluster-a.yaml"):
+			emit(map[string]any{
+				"kind":            "Config",
+				"current-context": "ctx-a",
+				"contexts": []map[string]any{
+					{"name": "ctx-a", "context": map[string]any{"cluster": "cluster-a", "user": "admin-a"}},
+				},
+			})
+		case strings.HasSuffix(kc, "cluster-b.yaml"):
+			emit(map[string]any{
+				"kind":            "Config",
+				"current-context": "ctx-b",
+				"contexts": []map[string]any{
+					{"name": "ctx-b", "context": map[string]any{"cluster": "cluster-b", "user": "admin-b"}},
+				},
+			})
+		default:
+			fail("mock: unexpected KUBECONFIG " + kc)
+		}
 
 	case positional[0] == "api-resources":
 		if os.Getenv("MOCK_FAIL_APIRES") != "" {
@@ -82,6 +105,18 @@ services                          svc          v1                            tru
 	case positional[0] == "get" && len(positional) >= 2:
 		if ctx == "mock-broken" {
 			fail("The connection to the server broken.example.com:6443 was refused - check that the kubelet is running")
+		}
+		// cluster pinning (ka/kb style): when the app passes a single
+		// cluster kubeconfig file, key the data on the FILE, which
+		// proves the switch actually pinned cluster-b
+		switch {
+		case strings.HasSuffix(os.Getenv("KUBECONFIG"), "cluster-b.yaml"):
+			emit(map[string]any{"kind": "List", "apiVersion": "v1", "items": []any{}})
+			return
+		case strings.HasSuffix(os.Getenv("KUBECONFIG"), "cluster-a.yaml"):
+			// fall through: serve the fixtures below
+		case os.Getenv("KUBECONFIG") != "":
+			fail("mock: unexpected KUBECONFIG " + os.Getenv("KUBECONFIG"))
 		}
 		resource := positional[1]
 		if len(positional) >= 3 { // get <type> <name>

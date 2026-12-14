@@ -39,7 +39,7 @@ func (c *Client) StartLogStream(pod, container string) (*LogStream, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	full := append([]string{KubectlPath()}, c.args(true, args...)...)
 	cmd := exec.CommandContext(ctx, full[0], full[1:]...)
-	cmd.Env = childEnv()
+	cmd.Env = c.env()
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

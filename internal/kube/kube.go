@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -23,26 +24,6 @@ func KubectlPath() string {
 	return "kubectl"
 }
 
-// Kubeconfig, when set, is passed to kubectl as the KUBECONFIG
-// environment variable. A single path or a colon-separated list works,
-// with the same merge semantics as kubectl itself: contexts from all
-// listed files are available and picking a context selects its
-// cluster. (The list is passed via env, not the --kubeconfig flag,
-// because only KUBECONFIG merges multiple files.) This is how shell
-// shortcuts like `alias ka='kubectl --kubeconfig=…'` translate to the
-// TUI: aliases cannot be exec'd, but their kubeconfig can.
-var Kubeconfig string
-
-// childEnv returns the environment for kubectl child processes.
-// Setting Kubeconfig overrides any inherited KUBECONFIG (os/exec keeps
-// the last occurrence of a duplicated key).
-func childEnv() []string {
-	if Kubeconfig == "" {
-		return nil
-	}
-	return append(os.Environ(), "KUBECONFIG="+Kubeconfig)
-}
-
 // Context describes one kubeconfig context.
 type Context struct {
 	Name      string
@@ -52,12 +33,115 @@ type Context struct {
 	Current   bool
 }
 
-// Client runs kubectl commands, pinned to a context and namespace.
-// Empty Namespace means "use the context default"; Namespace "all"
-// means --all-namespaces.
+// Cluster is one kubeconfig file with its contexts. Each file is read
+// separately, which is what makes per-cluster switching work even when
+// two files define contexts with the same name (kubectl's merged view
+// silently keeps only the first file's definition in that case).
+type Cluster struct {
+	Name     string // display name: file base name ("" for kubectl's default)
+	Path     string // "" means kubectl's own default resolution
+	Contexts []Context
+	Current  string
+	Err      error // set when the file could not be read
+}
+
+// DisplayName renders a kubeconfig path for the UI (base name without
+// extension; empty path = kubectl's default).
+func DisplayName(path string) string {
+	if path == "" {
+		return "(default)"
+	}
+	name := filepath.Base(path)
+	for _, ext := range []string{".yaml", ".yml", ".json", ".conf"} {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return name
+}
+
+// Clusters enumerates the kubeconfig files in kubeconfig (colon-
+// separated like kubectl; empty means kubectl's default resolution).
+// Unreadable files are returned with Err set so the UI can show why a
+// cluster is missing instead of hiding it.
+func Clusters(kubeconfig string) []Cluster {
+	if kubeconfig == "" {
+		cl := Cluster{Name: "", Path: ""}
+		cl.Contexts, cl.Current, cl.Err = contextsFor("")
+		return []Cluster{cl}
+	}
+	var clusters []Cluster
+	for _, p := range filepath.SplitList(kubeconfig) {
+		if p == "" {
+			continue
+		}
+		cl := Cluster{Name: DisplayName(p), Path: p}
+		// kubectl itself treats a missing kubeconfig file as an empty
+		// config (no error), which would look like "no contexts" —
+		// report it explicitly instead
+		if _, statErr := os.Stat(p); statErr != nil {
+			cl.Err = fmt.Errorf("file not found")
+		} else {
+			cl.Contexts, cl.Current, cl.Err = contextsFor(p)
+		}
+		clusters = append(clusters, cl)
+	}
+	return clusters
+}
+
+// contextsFor loads the contexts of one kubeconfig path. An empty path
+// lets kubectl resolve the config itself (inherited $KUBECONFIG or
+// ~/.kube/config).
+func contextsFor(path string) ([]Context, string, error) {
+	cmd := exec.Command(KubectlPath(), "config", "view", "-o", "json")
+	if path != "" {
+		cmd.Env = append(os.Environ(), "KUBECONFIG="+path)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, "", fmt.Errorf("kubectl config view: %s", msg)
+	}
+	var cfg kubeconfig
+	if err := json.Unmarshal(out, &cfg); err != nil {
+		return nil, "", fmt.Errorf("parse kubeconfig: %w", err)
+	}
+	ctxs := make([]Context, 0, len(cfg.Contexts))
+	for _, c := range cfg.Contexts {
+		ctxs = append(ctxs, Context{
+			Name:      c.Name,
+			Cluster:   c.Context.Cluster,
+			AuthInfo:  c.Context.User,
+			Namespace: c.Context.Namespace,
+			Current:   c.Name == cfg.CurrentContext,
+		})
+	}
+	return ctxs, cfg.CurrentContext, nil
+}
+
+// Client runs kubectl commands, pinned to a kubeconfig file, a context
+// and a namespace.
+//
+// Kubeconfig is passed to kubectl as the KUBECONFIG environment
+// variable (empty means "let kubectl decide" — inherited $KUBECONFIG
+// or ~/.kube/config). Pinning a single file per cluster, like the
+// shell aliases ka/kb do, is what lets the UI switch clusters even
+// when context names collide across files.
 type Client struct {
-	Context   string
-	Namespace string
+	Kubeconfig string
+	Context    string
+	Namespace  string // "" = context default; "all" = --all-namespaces
+}
+
+// env returns the child process environment; a non-empty Kubeconfig
+// overrides any inherited KUBECONFIG (os/exec keeps the last
+// occurrence of a duplicated key).
+func (c *Client) env() []string {
+	if c.Kubeconfig == "" {
+		return nil
+	}
+	return append(os.Environ(), "KUBECONFIG="+c.Kubeconfig)
 }
 
 // args splices the persistent context/namespace flags into a kubectl
@@ -84,7 +168,7 @@ func (c *Client) args(kindSpecific bool, args ...string) []string {
 func (c *Client) run(kindSpecific bool, args ...string) (string, error) {
 	full := append([]string{KubectlPath()}, c.args(kindSpecific, args...)...)
 	cmd := exec.Command(full[0], full[1:]...)
-	cmd.Env = childEnv()
+	cmd.Env = c.env()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -109,31 +193,6 @@ type kubeconfig struct {
 		} `json:"context"`
 	} `json:"contexts"`
 	CurrentContext string `json:"current-context"`
-}
-
-// Contexts returns all contexts in the kubeconfig and the current one.
-func Contexts() ([]Context, string, error) {
-	cmd := exec.Command(KubectlPath(), "config", "view", "-o", "json")
-	cmd.Env = childEnv()
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, "", fmt.Errorf("kubectl config view: %w", err)
-	}
-	var cfg kubeconfig
-	if err := json.Unmarshal(out, &cfg); err != nil {
-		return nil, "", fmt.Errorf("parse kubeconfig: %w", err)
-	}
-	ctxs := make([]Context, 0, len(cfg.Contexts))
-	for _, c := range cfg.Contexts {
-		ctxs = append(ctxs, Context{
-			Name:      c.Name,
-			Cluster:   c.Context.Cluster,
-			AuthInfo:  c.Context.User,
-			Namespace: c.Context.Namespace,
-			Current:   c.Name == cfg.CurrentContext,
-		})
-	}
-	return ctxs, cfg.CurrentContext, nil
 }
 
 // Namespaces lists namespace names on the selected context.

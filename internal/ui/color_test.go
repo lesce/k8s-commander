@@ -21,10 +21,14 @@ func TestRenderedColors(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(termenv.Ascii) })
 
-	m := New()
+	m := New("")
 	m.width, m.height = 120, 24
 	m.contextsLoaded = true
-	m.contexts = []kube.Context{{Name: "a", Cluster: "ca"}}
+	m.clusters = []kube.Cluster{{
+		Name:     "a",
+		Path:     "/tmp/a",
+		Contexts: []kube.Context{{Name: "a", Cluster: "ca"}},
+	}}
 	m.contextName = "a"
 	m.kube.Context = "a"
 	m.kube.Namespace = "default"

@@ -23,7 +23,7 @@ k8s-commander ctx mock-dev ns default pod (6)
 | `/`           | Filter by name                                             |
 | `enter`       | Describe the selected object                               |
 | `l`           | Stream logs of the selected pod (container picker if multi-container) |
-| `c`           | Switch cluster context                                     |
+| `c`           | Switch cluster/context (kubeconfig file + context)        |
 | `n`           | Switch namespace (or all namespaces)                       |
 | `r`           | Refresh now                                                |
 | `a`           | Pause/resume auto-refresh (every 5s)                      |
@@ -57,29 +57,31 @@ alias kb='kubectl --kubeconfig=$HOME/.kube/cluster-b'
 ```
 
 Shell aliases can't be exec'd by another program, so k8s-commander
-takes the kubeconfig directly instead:
+takes the kubeconfig files directly:
 
 ```sh
-# TUI pinned to one cluster
-k8s-commander --kubeconfig=$HOME/.kube/cluster-a
+# make the listed files the TUI's switchable clusters
+k8s-commander --kubeconfig=$HOME/.kube/cluster-a:$HOME/.kube/cluster-b
 
-# or: make both clusters the TUI's default — contexts from every listed
-# file show up in the c picker, so switching clusters is switching contexts
+# or set it once for every launch (k8s-commander only)
 export K8S_COMMANDER_KUBECONFIG="$HOME/.kube/cluster-a:$HOME/.kube/cluster-b"
 ```
 
-Precedence: `--kubeconfig` flag > `K8S_COMMANDER_KUBECONFIG` env > kubectl's
-own default (`$KUBECONFIG`, `~/.kube/config`). The value is passed to
-kubectl as `KUBECONFIG`, so colon-separated lists merge with exactly
-kubectl's semantics (the `--kubeconfig` flag itself accepts only one
-file). `K8S_COMMANDER_KUBECONFIG` only affects k8s-commander; exporting
-plain `KUBECONFIG` instead would change your default `kubectl` too.
+Each file becomes one **cluster** in the `c` picker, listed with its
+contexts and cluster endpoint; selecting an entry pins BOTH the file
+and the context for every kubectl call. Pinning the file is what makes
+switching reliable: kubectl's merged view resolves duplicated context
+names to the first file only, so two kubeconfigs that reuse a context
+name still switch correctly here. Contexts that don't collide work the
+same way, and with a single-file or default kubeconfig the picker
+behaves like a plain context list.
 
-Notes:
-- Missing files in the list are ignored by kubectl, so a machine without
-  the files yet still starts cleanly.
-- Give contexts distinct names across the files — duplicates resolve to
-  the first file when merged.
+Unreadable or missing files are listed with a `✗` reason instead of
+being hidden, and files that don't exist yet are ignored until they
+do — so the same launch line works on machines with only one cluster.
+
+Precedence: `--kubeconfig` flag > `K8S_COMMANDER_KUBECONFIG` env >
+kubectl's own default (`$KUBECONFIG`, `~/.kube/config`).
 
 ## Design notes
 

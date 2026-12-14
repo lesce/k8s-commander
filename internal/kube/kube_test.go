@@ -88,10 +88,11 @@ func TestArgsInjection(t *testing.T) {
 
 func TestKubeconfigInjection(t *testing.T) {
 	echoKubectl(t)
-	Kubeconfig = "$HOME/.kube/cluster-a:$HOME/.kube/cluster-b"
-	t.Cleanup(func() { Kubeconfig = "" })
-
-	c := &Client{Context: "ctx-a", Namespace: "default"}
+	c := &Client{
+		Kubeconfig: "$HOME/.kube/cluster-a:$HOME/.kube/cluster-b",
+		Context:    "ctx-a",
+		Namespace:  "default",
+	}
 	out, err := c.run(true, "get", "pods")
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -102,48 +103,83 @@ func TestKubeconfigInjection(t *testing.T) {
 		t.Errorf("kubeconfig env+args = %v, want %v", got, want)
 	}
 
-	// End-to-end with the real kubectl binary (offline: config view
-	// needs no cluster): a single fixture kubeconfig and a merged pair.
-	t.Setenv("K8S_COMMANDER_KUBECTL", "")
-	Kubeconfig = "../../testdata/kubeconfigs/cluster-a.yaml"
-	ctxs, current, err := Contexts()
+	// A pinned single file (ka/kb style) suppresses any inherited
+	// KUBECONFIG: the pinned file wins.
+	t.Setenv("KUBECONFIG", "/inherited/other.yaml")
+	c2 := &Client{Kubeconfig: "/pinned/cluster-a.yaml"}
+	out2, err := c2.run(false, "get", "nodes")
 	if err != nil {
-		t.Fatalf("Contexts: %v", err)
+		t.Fatalf("run pinned: %v", err)
 	}
-	if current != "ctx-a" || len(ctxs) != 1 || ctxs[0].Name != "ctx-a" {
-		t.Errorf("cluster-a contexts = %v (current %q), want [ctx-a]", ctxs, current)
-	}
-
-	Kubeconfig = "../../testdata/kubeconfigs/cluster-a.yaml:../../testdata/kubeconfigs/cluster-b.yaml"
-	ctxs, current, err = Contexts()
-	if err != nil {
-		t.Fatalf("Contexts merged: %v", err)
-	}
-	if len(ctxs) != 2 || ctxs[0].Name != "ctx-a" || ctxs[1].Name != "ctx-b" {
-		t.Errorf("merged contexts = %v, want [ctx-a ctx-b]", ctxs)
-	}
-	if current != "ctx-a" { // current-context of the first file wins
-		t.Errorf("merged current = %q, want ctx-a", current)
+	if !strings.Contains(out2, "KUBECONFIG=/pinned/cluster-a.yaml") ||
+		strings.Contains(out2, "KUBECONFIG=/inherited/other.yaml") {
+		t.Errorf("pinned kubeconfig = %v", strings.Fields(out2))
 	}
 }
 
-func TestContexts(t *testing.T) {
+// TestClusters enumerates kubeconfig files with the real kubectl
+// binary (offline: config view needs no cluster).
+func TestClusters(t *testing.T) {
+	t.Setenv("K8S_COMMANDER_KUBECTL", "")
+	a := "../../testdata/kubeconfigs/cluster-a.yaml"
+	b := "../../testdata/kubeconfigs/cluster-b.yaml"
+
+	// a single file becomes one cluster
+	clusters := Clusters(a)
+	if len(clusters) != 1 {
+		t.Fatalf("single file clusters = %d, want 1", len(clusters))
+	}
+	if clusters[0].Name != "cluster-a" || clusters[0].Path != a {
+		t.Errorf("cluster = %+v", clusters[0])
+	}
+	if clusters[0].Err != nil || len(clusters[0].Contexts) != 1 ||
+		clusters[0].Contexts[0].Name != "ctx-a" || clusters[0].Current != "ctx-a" {
+		t.Errorf("cluster-a = %+v", clusters[0])
+	}
+
+	// both files: two clusters, each keeping its own context — even if
+	// the context NAMES were identical across files
+	clusters = Clusters(a + ":" + b)
+	if len(clusters) != 2 {
+		t.Fatalf("two files clusters = %d, want 2", len(clusters))
+	}
+	if clusters[1].Name != "cluster-b" || clusters[1].Contexts[0].Name != "ctx-b" {
+		t.Errorf("cluster-b = %+v", clusters[1])
+	}
+
+	// a missing file is surfaced as a broken cluster, not hidden
+	clusters = Clusters(a + ":testdata/kubeconfigs/does-not-exist.yaml")
+	if len(clusters) != 2 || clusters[1].Err == nil {
+		t.Errorf("missing file: %+v", clusters)
+	}
+
+	// empty kubeconfig = kubectl's own default resolution
+	if clusters = Clusters(""); len(clusters) != 1 || clusters[0].Path != "" {
+		t.Errorf("default cluster = %+v", clusters)
+	}
+}
+
+// TestClustersWithMock checks the mock-backed enumeration the UI
+// e2e tests rely on.
+func TestClustersWithMock(t *testing.T) {
 	withMock(t)
-	ctxs, current, err := Contexts()
-	if err != nil {
-		t.Fatalf("Contexts: %v", err)
+	a := "../../testdata/kubeconfigs/cluster-a.yaml"
+	b := "../../testdata/kubeconfigs/cluster-b.yaml"
+	clusters := Clusters(a + ":" + b)
+	if len(clusters) != 2 || clusters[0].Err != nil || clusters[1].Err != nil {
+		t.Fatalf("clusters = %+v", clusters)
 	}
-	if current != "mock-dev" {
-		t.Errorf("current = %q, want mock-dev", current)
+	if len(clusters[0].Contexts) != 1 || clusters[0].Contexts[0].Name != "ctx-a" {
+		t.Errorf("cluster-a contexts = %+v", clusters[0].Contexts)
 	}
-	if len(ctxs) != 3 {
-		t.Fatalf("len(contexts) = %d, want 3", len(ctxs))
+	if len(clusters[1].Contexts) != 1 || clusters[1].Contexts[0].Name != "ctx-b" {
+		t.Errorf("cluster-b contexts = %+v", clusters[1].Contexts)
 	}
-	if !ctxs[0].Current {
-		t.Error("mock-dev should be marked current")
-	}
-	if ctxs[1].Namespace != "prod" {
-		t.Errorf("mock-prod namespace = %q, want prod", ctxs[1].Namespace)
+
+	// default resolution still returns the legacy 3 contexts
+	clusters = Clusters("")
+	if len(clusters) != 1 || len(clusters[0].Contexts) != 3 {
+		t.Errorf("default contexts = %+v", clusters)
 	}
 }
 

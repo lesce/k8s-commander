@@ -1,0 +1,133 @@
+{
+  "kind": "PodList",
+  "apiVersion": "v1",
+  "items": [
+    {
+      "metadata": {
+        "name": "web-7d9c5f6b8-x2k4p",
+        "namespace": "default",
+        "labels": {"app": "web"},
+        "creationTimestamp": "2025-12-10T08:15:04Z"
+      },
+      "spec": {
+        "nodeName": "mock-worker",
+        "containers": [{"name": "nginx", "image": "nginx:1.27"}]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.5",
+        "containerStatuses": [
+          {
+            "name": "nginx",
+            "ready": true,
+            "restartCount": 3,
+            "state": {"running": {"startedAt": "2025-12-10T08:16:00Z"}}
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "multi-5f4d9b7c8-y3z1q",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-11T09:00:00Z"
+      },
+      "spec": {
+        "nodeName": "mock-worker",
+        "containers": [
+          {"name": "app", "image": "app:1.0"},
+          {"name": "sidecar", "image": "envoy:1.31"}
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.12",
+        "containerStatuses": [
+          {"name": "app", "ready": true, "restartCount": 0, "state": {"running": {"startedAt": "2025-12-11T09:01:00Z"}}},
+          {"name": "sidecar", "ready": true, "restartCount": 0, "state": {"running": {"startedAt": "2025-12-11T09:01:00Z"}}}
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "crashy-6b8d4e2f9-p1o2l",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-12T14:30:00Z"
+      },
+      "spec": {
+        "nodeName": "mock-worker",
+        "containers": [{"name": "flaky", "image": "flaky:latest"}]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.19",
+        "containerStatuses": [
+          {
+            "name": "flaky",
+            "ready": false,
+            "restartCount": 42,
+            "state": {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 5m0s restarting failed container"}},
+            "lastState": {"terminated": {"reason": "Error", "exitCode": 1}}
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "completed-28f5d",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-12T10:00:00Z"
+      },
+      "spec": {
+        "nodeName": "mock-worker",
+        "containers": [{"name": "job", "image": "busybox"}]
+      },
+      "status": {
+        "phase": "Succeeded",
+        "podIP": "10.244.0.23",
+        "containerStatuses": [
+          {"name": "job", "ready": false, "restartCount": 0, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "pending-x9c2v",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-14T09:00:00Z"
+      },
+      "spec": {
+        "nodeName": "mock-worker",
+        "containers": [{"name": "web", "image": "web:2.0"}]
+      },
+      "status": {
+        "phase": "Pending",
+        "containerStatuses": [
+          {"name": "web", "ready": false, "restartCount": 0, "state": {"waiting": {"reason": "ContainerCreating"}}}
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "initpod-77f8d",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-13T18:45:00Z"
+      },
+      "spec": {
+        "nodeName": "mock-worker",
+        "containers": [{"name": "main", "image": "main:1.0"}],
+        "initContainers": [{"name": "setup", "image": "setup:1.0"}]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.31",
+        "initContainerStatuses": [
+          {"name": "setup", "ready": true, "restartCount": 2, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}
+        ],
+        "containerStatuses": [
+          {"name": "main", "ready": true, "restartCount": 1, "state": {"running": {"startedAt": "2025-12-13T19:00:00Z"}}}
+        ]
+      }
+    }
+  ]
+}

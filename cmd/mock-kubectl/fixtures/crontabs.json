@@ -1,0 +1,22 @@
+{
+  "kind": "CronTabList",
+  "apiVersion": "stable.example.com/v1",
+  "items": [
+    {
+      "metadata": {
+        "name": "nightly-report",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-08T22:00:00Z"
+      },
+      "spec": {"cronSpec": "0 0 * * *", "image": "report:latest"}
+    },
+    {
+      "metadata": {
+        "name": "hourly-sync",
+        "namespace": "default",
+        "creationTimestamp": "2025-12-10T11:00:00Z"
+      },
+      "spec": {"cronSpec": "0 * * * *", "image": "sync:1.4"}
+    }
+  ]
+}

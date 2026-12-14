@@ -1,0 +1,39 @@
+{
+  "kind": "NodeList",
+  "apiVersion": "v1",
+  "items": [
+    {
+      "metadata": {
+        "name": "mock-control-plane",
+        "creationTimestamp": "2025-11-01T00:00:00Z",
+        "labels": {
+          "node-role.kubernetes.io/control-plane": "",
+          "kubernetes.io/hostname": "mock-control-plane"
+        }
+      },
+      "status": {
+        "conditions": [
+          {"type": "MemoryPressure", "status": "False"},
+          {"type": "Ready", "status": "True"}
+        ],
+        "nodeInfo": {"kubeletVersion": "v1.36.1"}
+      }
+    },
+    {
+      "metadata": {
+        "name": "mock-worker",
+        "creationTimestamp": "2025-11-01T00:01:00Z",
+        "labels": {
+          "kubernetes.io/hostname": "mock-worker"
+        }
+      },
+      "spec": {},
+      "status": {
+        "conditions": [
+          {"type": "Ready", "status": "True"}
+        ],
+        "nodeInfo": {"kubeletVersion": "v1.36.1"}
+      }
+    }
+  ]
+}

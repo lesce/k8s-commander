@@ -1,0 +1,21 @@
+{
+  "kind": "DeploymentList",
+  "apiVersion": "apps/v1",
+  "items": [
+    {
+      "metadata": {"name": "web", "namespace": "default", "creationTimestamp": "2025-12-01T12:00:00Z"},
+      "spec": {"replicas": 3},
+      "status": {"readyReplicas": 3, "updatedReplicas": 3, "availableReplicas": 3}
+    },
+    {
+      "metadata": {"name": "api", "namespace": "default", "creationTimestamp": "2025-12-05T09:30:00Z"},
+      "spec": {"replicas": 3},
+      "status": {"readyReplicas": 2, "updatedReplicas": 3, "availableReplicas": 2}
+    },
+    {
+      "metadata": {"name": "worker", "namespace": "default", "creationTimestamp": "2025-12-11T16:20:00Z"},
+      "spec": {"replicas": 1},
+      "status": {"readyReplicas": 0, "updatedReplicas": 0, "availableReplicas": 0}
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "kind": "NamespaceList",
+  "apiVersion": "v1",
+  "items": [
+    {
+      "metadata": {"name": "default", "creationTimestamp": "2025-11-01T00:00:00Z"},
+      "status": {"phase": "Active"}
+    },
+    {
+      "metadata": {"name": "kube-system", "creationTimestamp": "2025-11-01T00:00:00Z"},
+      "status": {"phase": "Active"}
+    },
+    {
+      "metadata": {"name": "prod", "creationTimestamp": "2025-12-02T08:00:00Z"},
+      "status": {"phase": "Active"}
+    }
+  ]
+}

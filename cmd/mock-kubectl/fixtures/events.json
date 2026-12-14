@@ -1,0 +1,30 @@
+{
+  "kind": "EventList",
+  "apiVersion": "v1",
+  "items": [
+    {
+      "metadata": {"name": "web-7d9c5f6b8-x2k4p.17c4a0b1f2de3", "namespace": "default"},
+      "involvedObject": {"kind": "Pod", "name": "web-7d9c5f6b8-x2k4p", "namespace": "default"},
+      "reason": "Scheduled",
+      "message": "Successfully assigned default/web-7d9c5f6b8-x2k4p to mock-worker",
+      "type": "Normal",
+      "lastTimestamp": "2025-12-14T09:10:00Z"
+    },
+    {
+      "metadata": {"name": "crashy-6b8d4e2f9-p1o2l.17c4a0c2f3ef4", "namespace": "default"},
+      "involvedObject": {"kind": "Pod", "name": "crashy-6b8d4e2f9-p1o2l", "namespace": "default"},
+      "reason": "BackOff",
+      "message": "Back-off restarting failed container flaky in pod crashy-6b8d4e2f9-p1o2l_default",
+      "type": "Warning",
+      "lastTimestamp": "2025-12-14T09:12:30Z"
+    },
+    {
+      "metadata": {"name": "api-9c8b7a6d5e.17c4a0d3f4fa5", "namespace": "default"},
+      "involvedObject": {"kind": "Deployment", "name": "api", "namespace": "default"},
+      "reason": "ScalingReplicaSet",
+      "message": "Scaled up replica set api-9c8b7a6d5e to 3",
+      "type": "Normal",
+      "eventTime": "2025-12-05T09:31:00Z"
+    }
+  ]
+}

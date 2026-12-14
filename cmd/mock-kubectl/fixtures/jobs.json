@@ -1,0 +1,23 @@
+{
+  "kind": "JobList",
+  "apiVersion": "batch/v1",
+  "items": [
+    {
+      "metadata": {"name": "db-migrate", "namespace": "default", "creationTimestamp": "2025-12-13T06:00:00Z"},
+      "spec": {"completions": 1},
+      "status": {
+        "succeeded": 1,
+        "startTime": "2025-12-13T06:00:10Z",
+        "completionTime": "2025-12-13T06:02:45Z"
+      }
+    },
+    {
+      "metadata": {"name": "report-gen", "namespace": "default", "creationTimestamp": "2025-12-14T03:00:00Z"},
+      "spec": {"completions": 5},
+      "status": {
+        "succeeded": 2,
+        "startTime": "2025-12-14T03:00:20Z"
+      }
+    }
+  ]
+}

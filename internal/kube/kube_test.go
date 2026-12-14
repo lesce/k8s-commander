@@ -1,0 +1,388 @@
+package kube
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+var mockKubectl string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "k8s-commander-test")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	bin := filepath.Join(dir, "mock-kubectl")
+	out, err := exec.Command("go", "build", "-o", bin, "github.com/lesce/k8s-commander/cmd/mock-kubectl").CombinedOutput()
+	if err != nil {
+		panic("build mock-kubectl: " + string(out))
+	}
+	mockKubectl = bin
+	os.Exit(m.Run())
+}
+
+func withMock(t *testing.T) {
+	t.Helper()
+	t.Setenv("K8S_COMMANDER_KUBECTL", mockKubectl)
+}
+
+// echoKubectl installs a tiny script that echoes its argv, one per line.
+func echoKubectl(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "echo-kubectl")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("K8S_COMMANDER_KUBECTL", script)
+}
+
+func TestArgsInjection(t *testing.T) {
+	echoKubectl(t)
+	c := &Client{Context: "dev-ctx", Namespace: "staging"}
+
+	run := func(kindSpecific bool, args ...string) []string {
+		out, err := c.run(kindSpecific, args...)
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return strings.Fields(out)
+	}
+
+	got := run(true, "get", "pods")
+	want := []string{"--context=dev-ctx", "--namespace=staging", "get", "pods"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("namespaced args = %v, want %v", got, want)
+	}
+
+	got = run(false, "get", "nodes")
+	want = []string{"--context=dev-ctx", "get", "nodes"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("cluster-scoped args = %v, want %v", got, want)
+	}
+
+	c.Namespace = "all"
+	got = run(true, "get", "pods")
+	want = []string{"--context=dev-ctx", "--all-namespaces", "get", "pods"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("all-ns args = %v, want %v", got, want)
+	}
+
+	c.Context = ""
+	got = run(true, "get", "pods")
+	want = []string{"--all-namespaces", "get", "pods"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("no-context args = %v, want %v", got, want)
+	}
+}
+
+func TestContexts(t *testing.T) {
+	withMock(t)
+	ctxs, current, err := Contexts()
+	if err != nil {
+		t.Fatalf("Contexts: %v", err)
+	}
+	if current != "mock-dev" {
+		t.Errorf("current = %q, want mock-dev", current)
+	}
+	if len(ctxs) != 3 {
+		t.Fatalf("len(contexts) = %d, want 3", len(ctxs))
+	}
+	if !ctxs[0].Current {
+		t.Error("mock-dev should be marked current")
+	}
+	if ctxs[1].Namespace != "prod" {
+		t.Errorf("mock-prod namespace = %q, want prod", ctxs[1].Namespace)
+	}
+}
+
+func TestAPIResourcesAndFind(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev"}
+	res, err := c.APIResources()
+	if err != nil {
+		t.Fatalf("APIResources: %v", err)
+	}
+	cases := map[string]string{
+		"pods":        "pods",
+		"po":          "pods",
+		"pod":         "pods",
+		"Pod":         "pods",
+		"deploy":      "deployments",
+		"svc":         "services",
+		"nodes":       "nodes",
+		"ns":          "namespaces",
+		"crontabs":    "crontabs",
+		"ct":          "crontabs",
+		"CronTab":     "crontabs",
+		"nonexistent": "",
+	}
+	for in, want := range cases {
+		got, ok := FindResource(res, in)
+		if want == "" {
+			if ok {
+				t.Errorf("FindResource(%q) = %q, want not found", in, got.Name)
+			}
+			continue
+		}
+		if !ok || got.Name != want {
+			t.Errorf("FindResource(%q) = %q (ok=%v), want %q", in, got.Name, ok, want)
+		}
+	}
+	// namespaced flag comes from the catalog
+	_, ok := FindResource(res, "nodes")
+	if ok {
+		node, _ := FindResource(res, "nodes")
+		if node.Namespaced {
+			t.Error("nodes should not be namespaced")
+		}
+	}
+}
+
+func rowByName(t *testing.T, l *Listing, name string) Row {
+	t.Helper()
+	for _, r := range l.Rows {
+		if r.Name == name {
+			return r
+		}
+	}
+	t.Fatalf("row %q not found", name)
+	return Row{}
+}
+
+var ageRe = regexp.MustCompile(`^\d+[smhdy]$|^\d+d\d+h$`)
+
+func TestListPods(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	l, err := c.List(APIResource{Name: "pods", Namespaced: true, Kind: "Pod"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	wantCols := []string{"NAME", "READY", "STATUS", "RESTARTS", "AGE", "NODE", "IP"}
+	for i, c := range l.Columns {
+		if c.Title != wantCols[i] {
+			t.Errorf("column %d = %q, want %q", i, c.Title, wantCols[i])
+		}
+	}
+	if len(l.Rows) != 6 {
+		t.Fatalf("rows = %d, want 6", len(l.Rows))
+	}
+
+	web := rowByName(t, l, "web-7d9c5f6b8-x2k4p")
+	if web.Cells[1] != "1/1" || web.Cells[2] != "Running" || web.Cells[3] != "3" {
+		t.Errorf("web row = %v", web.Cells)
+	}
+	if web.Cells[5] != "mock-worker" || web.Cells[6] != "10.244.0.5" {
+		t.Errorf("web node/ip = %v", web.Cells[5:])
+	}
+	if !ageRe.MatchString(web.Cells[4]) {
+		t.Errorf("web age %q not an age", web.Cells[4])
+	}
+
+	crashy := rowByName(t, l, "crashy-6b8d4e2f9-p1o2l")
+	if crashy.Cells[1] != "0/1" || crashy.Cells[2] != "CrashLoopBackOff" || crashy.Cells[3] != "42" {
+		t.Errorf("crashy row = %v", crashy.Cells)
+	}
+
+	completed := rowByName(t, l, "completed-28f5d")
+	if completed.Cells[2] != "Completed" {
+		t.Errorf("completed status = %q, want Completed", completed.Cells[2])
+	}
+
+	pending := rowByName(t, l, "pending-x9c2v")
+	if pending.Cells[2] != "Pending" {
+		t.Errorf("pending status = %q, want Pending (ContainerCreating filtered)", pending.Cells[2])
+	}
+
+	multi := rowByName(t, l, "multi-5f4d9b7c8-y3z1q")
+	if multi.Cells[1] != "2/2" {
+		t.Errorf("multi ready = %q, want 2/2", multi.Cells[1])
+	}
+
+	init := rowByName(t, l, "initpod-77f8d")
+	if init.Cells[3] != "3" { // 2 init + 1 main
+		t.Errorf("initpod restarts = %q, want 3 (init+main)", init.Cells[3])
+	}
+}
+
+func TestListDeployments(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	l, err := c.List(APIResource{Name: "deployments", Namespaced: true, Kind: "Deployment"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(l.Rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(l.Rows))
+	}
+	if got := rowByName(t, l, "web").Cells[1]; got != "3/3" {
+		t.Errorf("web ready = %q, want 3/3", got)
+	}
+	if got := rowByName(t, l, "api").Cells[1]; got != "2/3" {
+		t.Errorf("api ready = %q, want 2/3", got)
+	}
+	if got := rowByName(t, l, "worker").Cells[3]; got != "0" {
+		t.Errorf("worker available = %q, want 0", got)
+	}
+}
+
+func TestListServices(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	l, err := c.List(APIResource{Name: "services", Namespaced: true, Kind: "Service"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	web := rowByName(t, l, "web")
+	if web.Cells[1] != "NodePort" || web.Cells[3] != "80/TCP:30180" {
+		t.Errorf("web row = %v", web.Cells)
+	}
+	api := rowByName(t, l, "api")
+	if api.Cells[3] != "8080/TCP,9090/TCP" {
+		t.Errorf("api ports = %q, want 8080/TCP,9090/TCP", api.Cells[3])
+	}
+}
+
+func TestListNodes(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev"}
+	l, err := c.List(APIResource{Name: "nodes", Namespaced: false, Kind: "Node"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	cp := rowByName(t, l, "mock-control-plane")
+	if cp.Cells[1] != "Ready" || cp.Cells[2] != "control-plane" || cp.Cells[4] != "v1.36.1" {
+		t.Errorf("control-plane row = %v", cp.Cells)
+	}
+	worker := rowByName(t, l, "mock-worker")
+	if worker.Cells[2] != "<none>" {
+		t.Errorf("worker roles = %q, want <none>", worker.Cells[2])
+	}
+}
+
+func TestListEvents(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	l, err := c.List(APIResource{Name: "events", Namespaced: true, Kind: "Event"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(l.Rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(l.Rows))
+	}
+	warn := rowByName(t, l, "crashy-6b8d4e2f9-p1o2l.17c4a0c2f3ef4")
+	if warn.Cells[1] != "Warning" || warn.Cells[3] != "Pod/crashy-6b8d4e2f9-p1o2l" {
+		t.Errorf("warning event row = %v", warn.Cells)
+	}
+}
+
+func TestListGenericCRD(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	l, err := c.List(APIResource{Name: "crontabs", Namespaced: true, Kind: "CronTab"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(l.Columns) != 2 || l.Columns[0].Title != "NAME" || l.Columns[1].Title != "AGE" {
+		t.Errorf("generic columns = %v", l.Columns)
+	}
+	if len(l.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(l.Rows))
+	}
+}
+
+func TestListEmptyAndBrokenContexts(t *testing.T) {
+	withMock(t)
+	prod := &Client{Context: "mock-prod", Namespace: "default"}
+	l, err := prod.List(APIResource{Name: "pods", Namespaced: true})
+	if err != nil || len(l.Rows) != 0 {
+		t.Errorf("prod list = (%d rows, err %v), want 0 rows", len(l.Rows), err)
+	}
+
+	broken := &Client{Context: "mock-broken", Namespace: "default"}
+	if _, err := broken.List(APIResource{Name: "pods", Namespaced: true}); err == nil {
+		t.Fatal("broken context should error")
+	} else if !strings.Contains(err.Error(), "refused") {
+		t.Errorf("broken error = %q, want connection refused text", err.Error())
+	}
+}
+
+func TestNamespaces(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev"}
+	ns, err := c.Namespaces()
+	if err != nil {
+		t.Fatalf("Namespaces: %v", err)
+	}
+	want := []string{"default", "kube-system", "prod"}
+	if strings.Join(ns, ",") != strings.Join(want, ",") {
+		t.Errorf("namespaces = %v, want %v", ns, want)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	text, err := c.Describe(true, "pod", "web-7d9c5f6b8-x2k4p")
+	if err != nil {
+		t.Fatalf("Describe: %v", err)
+	}
+	if !strings.Contains(text, "Name:") || !strings.Contains(text, "web-7d9c5f6b8-x2k4p") {
+		t.Errorf("describe output unexpected: %.80s", text)
+	}
+}
+
+func TestPodContainers(t *testing.T) {
+	withMock(t)
+	c := &Client{Context: "mock-dev", Namespace: "default"}
+	multi, err := c.PodContainers("multi-5f4d9b7c8-y3z1q")
+	if err != nil {
+		t.Fatalf("PodContainers: %v", err)
+	}
+	if strings.Join(multi, ",") != "app,sidecar" {
+		t.Errorf("multi containers = %v, want [app sidecar]", multi)
+	}
+	single, err := c.PodContainers("web-7d9c5f6b8-x2k4p")
+	if err != nil {
+		t.Fatalf("PodContainers: %v", err)
+	}
+	if strings.Join(single, ",") != "app" {
+		t.Errorf("single containers = %v, want [app]", single)
+	}
+}
+
+func TestFormatAge(t *testing.T) {
+	cases := []struct {
+		d    string
+		want string
+	}{
+		{"30s", "30s"},
+		{"90s", "1m"},
+		{"3h", "3h"},
+		{"25h", "1d1h"},
+		{"48h", "2d"},
+		{"9600h", "1y"}, // 400 days
+	}
+	for _, c := range cases {
+		var d = mustDuration(t, c.d)
+		if got := FormatAge(d); got != c.want {
+			t.Errorf("FormatAge(%s) = %q, want %q", c.d, got, c.want)
+		}
+	}
+}
+
+func mustDuration(t *testing.T, s string) (d time.Duration) {
+	t.Helper()
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		t.Fatalf("bad duration %q: %v", s, err)
+	}
+	return d
+}

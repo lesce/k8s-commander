@@ -1,0 +1,30 @@
+{
+  "kind": "ServiceList",
+  "apiVersion": "v1",
+  "items": [
+    {
+      "metadata": {"name": "kubernetes", "namespace": "default", "creationTimestamp": "2025-11-01T00:00:00Z"},
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "10.96.0.1",
+        "ports": [{"port": 443, "protocol": "TCP", "targetPort": 6443}]
+      }
+    },
+    {
+      "metadata": {"name": "web", "namespace": "default", "creationTimestamp": "2025-12-01T12:05:00Z"},
+      "spec": {
+        "type": "NodePort",
+        "clusterIP": "10.96.44.2",
+        "ports": [{"port": 80, "protocol": "TCP", "nodePort": 30180, "targetPort": 8080}]
+      }
+    },
+    {
+      "metadata": {"name": "api", "namespace": "default", "creationTimestamp": "2025-12-05T09:31:00Z"},
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "10.96.44.3",
+        "ports": [{"port": 8080, "protocol": "TCP", "targetPort": 8080}, {"port": 9090, "protocol": "TCP", "targetPort": 9090}]
+      }
+    }
+  ]
+}

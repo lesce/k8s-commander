@@ -43,6 +43,10 @@ def main() -> None:
             except OSError:
                 break
     try:
+        if os.environ.get("KEYS"):
+            time.sleep(0.3)
+            os.write(fd, os.environ["KEYS"].encode())
+            time.sleep(1.0)
         os.write(fd, b"q")
         time.sleep(0.4)
         while True:

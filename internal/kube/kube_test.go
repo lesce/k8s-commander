@@ -32,12 +32,16 @@ func withMock(t *testing.T) {
 	t.Setenv("K8S_COMMANDER_KUBECTL", mockKubectl)
 }
 
-// echoKubectl installs a tiny script that echoes its argv, one per line.
+// echoKubectl installs a tiny script that echoes its environment's
+// KUBECONFIG and its argv, one per line.
 func echoKubectl(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "echo-kubectl")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"), 0o755); err != nil {
+	body := "#!/bin/sh\n" +
+		"[ -n \"$KUBECONFIG\" ] && printf 'KUBECONFIG=%s\\n' \"$KUBECONFIG\"\n" +
+		"for a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("K8S_COMMANDER_KUBECTL", script)
@@ -79,6 +83,47 @@ func TestArgsInjection(t *testing.T) {
 	want = []string{"--all-namespaces", "get", "pods"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("no-context args = %v, want %v", got, want)
+	}
+}
+
+func TestKubeconfigInjection(t *testing.T) {
+	echoKubectl(t)
+	Kubeconfig = "$HOME/.kube/cluster-a:$HOME/.kube/cluster-b"
+	t.Cleanup(func() { Kubeconfig = "" })
+
+	c := &Client{Context: "ctx-a", Namespace: "default"}
+	out, err := c.run(true, "get", "pods")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got := strings.Join(strings.Fields(out), " ")
+	want := "KUBECONFIG=$HOME/.kube/cluster-a:$HOME/.kube/cluster-b --context=ctx-a --namespace=default get pods"
+	if got != want {
+		t.Errorf("kubeconfig env+args = %v, want %v", got, want)
+	}
+
+	// End-to-end with the real kubectl binary (offline: config view
+	// needs no cluster): a single fixture kubeconfig and a merged pair.
+	t.Setenv("K8S_COMMANDER_KUBECTL", "")
+	Kubeconfig = "../../testdata/kubeconfigs/cluster-a.yaml"
+	ctxs, current, err := Contexts()
+	if err != nil {
+		t.Fatalf("Contexts: %v", err)
+	}
+	if current != "ctx-a" || len(ctxs) != 1 || ctxs[0].Name != "ctx-a" {
+		t.Errorf("cluster-a contexts = %v (current %q), want [ctx-a]", ctxs, current)
+	}
+
+	Kubeconfig = "../../testdata/kubeconfigs/cluster-a.yaml:../../testdata/kubeconfigs/cluster-b.yaml"
+	ctxs, current, err = Contexts()
+	if err != nil {
+		t.Fatalf("Contexts merged: %v", err)
+	}
+	if len(ctxs) != 2 || ctxs[0].Name != "ctx-a" || ctxs[1].Name != "ctx-b" {
+		t.Errorf("merged contexts = %v, want [ctx-a ctx-b]", ctxs)
+	}
+	if current != "ctx-a" { // current-context of the first file wins
+		t.Errorf("merged current = %q, want ctx-a", current)
 	}
 }
 

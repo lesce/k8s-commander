@@ -47,6 +47,40 @@ Requires `kubectl` on your `PATH` (it is what k8s-commander drives —
 auth, plugins and CRDs all come along for free). You can point it at a
 different binary with `K8S_COMMANDER_KUBECTL=/path/to/kubectl`.
 
+## Multiple clusters (ka / kb workflows)
+
+kubectl shortcuts like these pin one kubeconfig file per cluster:
+
+```zsh
+alias ka='kubectl --kubeconfig=$HOME/.kube/cluster-a'
+alias kb='kubectl --kubeconfig=$HOME/.kube/cluster-b'
+```
+
+Shell aliases can't be exec'd by another program, so k8s-commander
+takes the kubeconfig directly instead:
+
+```sh
+# TUI pinned to one cluster
+k8s-commander --kubeconfig=$HOME/.kube/cluster-a
+
+# or: make both clusters the TUI's default — contexts from every listed
+# file show up in the c picker, so switching clusters is switching contexts
+export K8S_COMMANDER_KUBECONFIG="$HOME/.kube/cluster-a:$HOME/.kube/cluster-b"
+```
+
+Precedence: `--kubeconfig` flag > `K8S_COMMANDER_KUBECONFIG` env > kubectl's
+own default (`$KUBECONFIG`, `~/.kube/config`). The value is passed to
+kubectl as `KUBECONFIG`, so colon-separated lists merge with exactly
+kubectl's semantics (the `--kubeconfig` flag itself accepts only one
+file). `K8S_COMMANDER_KUBECONFIG` only affects k8s-commander; exporting
+plain `KUBECONFIG` instead would change your default `kubectl` too.
+
+Notes:
+- Missing files in the list are ignored by kubectl, so a machine without
+  the files yet still starts cleanly.
+- Give contexts distinct names across the files — duplicates resolve to
+  the first file when merged.
+
 ## Design notes
 
 - **Read-only.** k8s-commander never mutates your cluster.

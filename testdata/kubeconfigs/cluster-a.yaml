@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Config
+clusters:
+- name: cluster-a
+  cluster:
+    server: https://a.example.invalid:6443
+contexts:
+- name: ctx-a
+  context:
+    cluster: cluster-a
+    user: admin-a
+current-context: ctx-a
+users:
+- name: admin-a
+  user: {}

@@ -23,6 +23,26 @@ func KubectlPath() string {
 	return "kubectl"
 }
 
+// Kubeconfig, when set, is passed to kubectl as the KUBECONFIG
+// environment variable. A single path or a colon-separated list works,
+// with the same merge semantics as kubectl itself: contexts from all
+// listed files are available and picking a context selects its
+// cluster. (The list is passed via env, not the --kubeconfig flag,
+// because only KUBECONFIG merges multiple files.) This is how shell
+// shortcuts like `alias ka='kubectl --kubeconfig=…'` translate to the
+// TUI: aliases cannot be exec'd, but their kubeconfig can.
+var Kubeconfig string
+
+// childEnv returns the environment for kubectl child processes.
+// Setting Kubeconfig overrides any inherited KUBECONFIG (os/exec keeps
+// the last occurrence of a duplicated key).
+func childEnv() []string {
+	if Kubeconfig == "" {
+		return nil
+	}
+	return append(os.Environ(), "KUBECONFIG="+Kubeconfig)
+}
+
 // Context describes one kubeconfig context.
 type Context struct {
 	Name      string
@@ -64,6 +84,7 @@ func (c *Client) args(kindSpecific bool, args ...string) []string {
 func (c *Client) run(kindSpecific bool, args ...string) (string, error) {
 	full := append([]string{KubectlPath()}, c.args(kindSpecific, args...)...)
 	cmd := exec.Command(full[0], full[1:]...)
+	cmd.Env = childEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -92,7 +113,9 @@ type kubeconfig struct {
 
 // Contexts returns all contexts in the kubeconfig and the current one.
 func Contexts() ([]Context, string, error) {
-	out, err := exec.Command(KubectlPath(), "config", "view", "-o", "json").Output()
+	cmd := exec.Command(KubectlPath(), "config", "view", "-o", "json")
+	cmd.Env = childEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, "", fmt.Errorf("kubectl config view: %w", err)
 	}

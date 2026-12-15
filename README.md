@@ -26,7 +26,7 @@ namespaces.
 ## Install
 
 ```sh
-go install github.com/lesce/k8s-commander@latest   # once published
+go install github.com/lesce/k8s-commander@latest
 ```
 
 or from a checkout:
